@@ -21,6 +21,26 @@ def _sample(name: str, source: str) -> float | None:
     return registry.get_sample_value(name, {"source_name": source})
 
 
+@pytest.mark.parametrize("latency", [True, float("inf"), float("nan"), -1, "bad", {}, None])
+def test_invalid_latency_does_not_poison_success_metrics(monitor, latency):
+    monitor.record_success("tencent", 250.0)
+    monitor.record_success("tencent", latency)
+
+    metrics = monitor._metrics["tencent"]
+    assert metrics.total_requests == metrics.success_count == 2
+    assert metrics.response_times == [250.0]
+    assert metrics.avg_response_time_ms == 250.0
+    assert _sample("finsight_data_source_response_time_ms", "tencent") == 250.0
+
+
+def test_large_finite_latencies_keep_a_finite_average(monitor):
+    monitor.record_success("tencent", 1e308)
+    monitor.record_success("tencent", 1e308)
+
+    assert monitor._metrics["tencent"].avg_response_time_ms == 1e308
+    assert _sample("finsight_data_source_response_time_ms", "tencent") == 1e308
+
+
 def test_record_success_exports_health_gauges(monitor):
     monitor.record_success("tencent", 250.0)
 

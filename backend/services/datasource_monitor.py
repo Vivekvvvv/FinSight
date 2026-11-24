@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from backend.utils.quote import safe_float
+
 logger = logging.getLogger(__name__)
 
 # 延迟导入避免循环依赖
@@ -153,12 +155,14 @@ class DataSourceMonitor:
             m.last_success_at = datetime.now(timezone.utc).isoformat()
 
             # 记录响应时间
-            if response_time_ms > 0:
+            response_time_ms = safe_float(response_time_ms)
+            if response_time_ms is not None and response_time_ms > 0:
                 m.response_times.append(response_time_ms)
                 # 保留最近100次
                 if len(m.response_times) > 100:
                     m.response_times.pop(0)
-                m.avg_response_time_ms = sum(m.response_times) / len(m.response_times)
+                count = len(m.response_times)
+                m.avg_response_time_ms = sum(value / count for value in m.response_times)
 
             # 成功后可能恢复健康状态
             if source in self._degraded_sources and m.is_healthy:
