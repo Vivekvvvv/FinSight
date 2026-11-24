@@ -109,10 +109,18 @@ def _build_item(row: dict[str, Any], market: str) -> dict[str, Any] | None:
     if (row.get("error") or row.get("success") is False
         or str(row.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}):
         return None
-    code = str(row.get("f12") or "").strip()
-    if not code:
+    raw_code = row.get("f12")
+    code = raw_code.strip() if isinstance(raw_code, str) else ""
+    if not code or not code.isascii() or not code.isdigit() or int(code) == 0:
         return None
-    symbol = _to_symbol(code, str(row.get("f13") or "").strip(), market)
+    raw_market_id = row.get("f13")
+    if isinstance(raw_market_id, bool) or not isinstance(raw_market_id, (str, int)):
+        return None
+    market_id = str(raw_market_id).strip()
+    if (market == "CN" and (len(code) != 6 or market_id not in {"0", "1"})
+        or market == "HK" and (len(code) > 5 or market_id != "116")):
+        return None
+    symbol = _to_symbol(code, market_id, market)
     volume = safe_float(row.get("f5"))
     if volume is not None and volume < 0:
         volume = None

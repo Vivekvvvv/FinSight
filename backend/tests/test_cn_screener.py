@@ -62,6 +62,8 @@ def test_eastmoney_volume_conversion_stays_finite_and_nonnegative(monkeypatch, m
     import json
 
     row = {**_cn_rows()[0], "f5": volume}
+    if market == "HK":
+        row.update(f12="00700", f13="116")
     monkeypatch.setattr(mod, "_http_get", lambda *a, **k: _Resp({"data": {"diff": [row]}}))
     result = mod.eastmoney_screen_stocks(
         market=market, filters={}, limit=1, page=1, sort_by="volume", sort_order="desc",
@@ -85,6 +87,29 @@ def test_successful_empty_eastmoney_screen_remains_available(monkeypatch):
     )
     assert result["success"] is True
     assert result["items"] == []
+
+
+@pytest.mark.parametrize("code", [True, 600519, {}, [], "ABC", "１２３４５６", "600519.SS", "12345", "000000"])
+def test_malformed_stock_codes_cannot_displace_valid_eastmoney_candidates(monkeypatch, code):
+    rows = [{**_cn_rows()[0], "f12": code}, _cn_rows()[1]]
+    monkeypatch.setattr(mod, "_http_get", lambda *a, **k: _Resp({"data": {"diff": rows}}))
+    result = mod.eastmoney_screen_stocks(
+        market="CN", filters={}, limit=1, page=1, sort_by="price", sort_order="desc",
+    )
+    assert [item["symbol"] for item in result["items"]] == ["000001.SZ"]
+
+
+@pytest.mark.parametrize("market, code, market_id, expected", [
+    ("CN", "600519", "116", None), ("CN", "600519", None, None),
+    ("CN", "600519", True, None), ("CN", "600519", 2, None),
+    ("HK", "00700", "1", None), ("HK", "123456", "116", None),
+    ("HK", "00000", "116", None), ("HK", "ABC", "116", None),
+    ("CN", "600519", 1, "600519.SS"), ("CN", "000001", 0, "000001.SZ"),
+    ("HK", "00700", 116, "0700.HK"), ("HK", "700", "116", "0700.HK"),
+])
+def test_eastmoney_stock_identity_requires_market_compatible_codes(market, code, market_id, expected):
+    result = mod._build_item({"f12": code, "f13": market_id, "f2": 100}, market)
+    assert (result["symbol"] if result else None) == expected
 
 
 def test_cn_full_market_rows_parsed(monkeypatch):
