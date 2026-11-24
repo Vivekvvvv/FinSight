@@ -344,6 +344,8 @@ def _parse_rss_items(
     now: Optional[datetime] = None,
 ) -> tuple[list[str], bool]:
     now = now or datetime.now(UTC).replace(tzinfo=None)
+    if now.tzinfo:
+        now = now.astimezone(UTC).replace(tzinfo=None)
     lines: List[str] = []
     try:
         root = ET.fromstring(xml_text)
@@ -374,7 +376,7 @@ def _parse_rss_items(
             # 且 date_str 与 Finnhub 路径（UTC）不一致（R54）。
             dt = dt.astimezone(UTC).replace(tzinfo=None)
 
-        if (now - dt) > timedelta(days=max_age_days):
+        if dt > now or (now - dt) > timedelta(days=max_age_days):
             continue
 
         source = _domain_from_url(link)

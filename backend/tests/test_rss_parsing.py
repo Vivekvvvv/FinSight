@@ -4,9 +4,35 @@
 Tests for RSS parsing helpers.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
+
+import pytest
 
 from backend import tools
+
+
+def test_future_rss_article_cannot_displace_an_observed_headline():
+    xml_text = """<rss><channel>
+      <item><title>Apple reports future earnings</title><link>https://example.com/future</link>
+        <pubDate>Fri, 09 Jan 2026 13:00:00 GMT</pubDate></item>
+      <item><title>Apple reports quarterly earnings</title><link>https://example.com/observed</link>
+        <pubDate>Fri, 09 Jan 2026 11:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    lines, ok = tools._parse_rss_items(xml_text, limit=1, now=datetime(2026, 1, 9, 12))
+    assert ok is True
+    assert len(lines) == 1
+    assert "observed" in lines[0]
+    assert "future" not in lines[0]
+
+
+@pytest.mark.parametrize("now", [datetime(2026, 1, 9, 12), datetime(2026, 1, 9, 12, tzinfo=timezone.utc)])
+def test_rss_time_window_accepts_equivalent_naive_and_aware_utc(now):
+    xml_text = """<rss><channel><item><title>Apple reports quarterly earnings</title>
+      <link>https://example.com/observed</link><pubDate>Fri, 09 Jan 2026 11:00:00 GMT</pubDate>
+    </item></channel></rss>"""
+    lines, ok = tools._parse_rss_items(xml_text, limit=1, now=now)
+    assert ok is True
+    assert len(lines) == 1 and "observed" in lines[0]
 
 
 def test_parse_rss_items_filters_recent():
