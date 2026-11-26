@@ -315,6 +315,50 @@ def test_backtest_engine_uses_cn_hk_fallback(monkeypatch):
     assert result["period"]["bars"] >= 100
 
 
+@pytest.mark.parametrize(("symbol", "primary_bars", "expected_source", "fallback_calls"), [
+    ("600519.SH", 0, "eastmoney_kline", 1),
+    ("0700.HK", 39, "eastmoney_kline", 1),
+    ("600519.SH", 40, "primary", 0),
+])
+def test_backtest_selects_provider_using_bars_in_requested_window(
+    monkeypatch, symbol, primary_bars, expected_source, fallback_calls,
+):
+    fallback = _build_series(80.0, 80)
+    primary = _build_series(days=170)
+    primary = primary[:primary_bars] + primary[90:]
+    monkeypatch.setattr(backtest_engine_module, "get_stock_historical_data",
+                        lambda *_args, **_kwargs: {"source": "primary", "kline_data": primary})
+    calls = []
+
+    def fetch_fallback(ticker, *, limit):
+        calls.append(ticker)
+        return fallback
+
+    monkeypatch.setattr(backtest_engine_module, "fetch_cn_hk_kline", fetch_fallback)
+    result = backtest_engine_module.BacktestEngine().run(
+        ticker=symbol, strategy="ma_cross",
+        start_date=fallback[0]["time"], end_date=fallback[59]["time"],
+    )
+
+    assert result["success"] is True
+    assert result["source"] == expected_source
+    assert result["period"]["bars"] == (40 if expected_source == "primary" else 60)
+    assert calls == [symbol] * fallback_calls
+
+
+def test_backtest_keeps_better_partial_history_when_fallback_is_too_short(monkeypatch):
+    primary = _build_series(days=25)
+    monkeypatch.setattr(backtest_engine_module, "get_stock_historical_data",
+                        lambda *_args, **_kwargs: {"source": "primary", "kline_data": primary})
+    monkeypatch.setattr(backtest_engine_module, "fetch_cn_hk_kline",
+                        lambda *_args, **_kwargs: _build_series(days=10))
+    result = backtest_engine_module.BacktestEngine().run(ticker="0700.HK", strategy="ma_cross")
+
+    assert result["error"] == "insufficient_price_data"
+    assert result["source"] == "primary"
+    assert result["points"] == 25
+
+
 def test_backtest_engine_returns_insufficient_data(monkeypatch):
     monkeypatch.setattr(
         backtest_engine_module,

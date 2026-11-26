@@ -13,6 +13,8 @@ from backend.tools.cn_hk_market import detect_market
 
 logger = logging.getLogger(__name__)
 
+_MIN_PRICE_POINTS = 40
+
 
 @dataclass
 class PricePoint:
@@ -93,7 +95,12 @@ class BacktestEngine:
         points.sort(key=lambda p: p.time)
         return points
 
-    def _load_series(self, ticker: str, market: str | None = None) -> tuple[list[PricePoint], str]:
+    def _load_series(
+        self, ticker: str, market: str | None = None, *,
+        start_date: str | None = None, end_date: str | None = None,
+    ) -> tuple[list[PricePoint], str]:
+        primary_points: list[PricePoint] = []
+        primary_source = "unavailable"
         try:
             payload = get_stock_historical_data(ticker, period="5y", interval="1d")
         except Exception:
@@ -108,7 +115,10 @@ class BacktestEngine:
             if isinstance(kline, list):
                 points = self._normalize_points(kline, ticker)
                 if points:
-                    return points, str(payload.get("source") or "historical")
+                    primary_points = self._filter_by_date(points, start_date, end_date)
+                    primary_source = str(payload.get("source") or "historical")
+                    if len(primary_points) >= _MIN_PRICE_POINTS:
+                        return primary_points, primary_source
 
         market_norm = str(market or "").strip().upper() or detect_market(ticker)
         if market_norm in {"CN", "HK"}:
@@ -120,9 +130,11 @@ class BacktestEngine:
             if isinstance(fallback, list):
                 points = self._normalize_points(fallback, ticker)
                 if points:
-                    return points, "eastmoney_kline"
+                    fallback_points = self._filter_by_date(points, start_date, end_date)
+                    if primary_source == "unavailable" or len(fallback_points) > len(primary_points):
+                        return fallback_points, "eastmoney_kline"
 
-        return [], "unavailable"
+        return primary_points, primary_source
 
     @staticmethod
     def _max_drawdown(equity_curve: list[dict[str, Any]], initial_equity: float | None = None) -> float:
@@ -166,9 +178,8 @@ class BacktestEngine:
                 or (start is not None and end is not None and start > end)):
             return {"success": False, "error": "invalid_date_range"}
 
-        points, source = self._load_series(symbol, market=market)
-        points = self._filter_by_date(points, start_date, end_date)
-        if len(points) < 40:
+        points, source = self._load_series(symbol, market=market, start_date=start_date, end_date=end_date)
+        if len(points) < _MIN_PRICE_POINTS:
             return {
                 "success": False,
                 "error": "insufficient_price_data",
