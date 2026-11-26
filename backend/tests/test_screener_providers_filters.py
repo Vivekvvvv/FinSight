@@ -5,12 +5,7 @@
 - _alpha_vantage_screen_stocks：API 畸形值 → price=None 通过 "price>100"
 有阈值时缺失字段应判不通过。
 
-有意不动的两个宽松副本（语义边界说明）：
-- _passes_screener_filters：CN/HK 实时行 volume 结构性 None（上游不取该字段），
-  严格化会让任何 volumeMoreThan 必然丢光实时行——那是"字段未采集"的另一种缺陷，
-  修法是给 fetch_cn_hk_quote_metrics 补字段，不是改过滤语义；
-- _static_fallback_items：静态池（含 _ensure_static_fallback_coverage 合成项）
-  price/market_cap/volume 全量非空，缺值路径不可达。"""
+CN/HK 回退路径的成交量与静态池行为见 test_screener_fallback。"""
 from __future__ import annotations
 
 import backend.tools.screener_providers as sp

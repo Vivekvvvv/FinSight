@@ -213,6 +213,19 @@ def test_eastmoney_quote_preserves_zero_decimal_precision(monkeypatch):
     assert cn_hk_market.fetch_cn_hk_quote_metrics("600519.SS")["last_price"] == 1234.0
 
 
+@pytest.mark.parametrize(("ticker", "raw_volume", "expected"), [
+    ("600519.SS", 123, 12_300), ("0700.HK", 123, 123),
+    ("600519.SS", 0, 0), ("600519.SS", -10, None), ("600519.SS", 1e308, None),
+])
+def test_eastmoney_quote_volume_uses_share_units(monkeypatch, ticker, raw_volume, expected):
+    def fetch(_url, params, **_kwargs):
+        assert "f47" in params["fields"].split(",")
+        return {"data": {"f43": 10000, "f59": 2, "f47": raw_volume}}
+
+    monkeypatch.setattr(cn_hk_market, "_eastmoney_get_json", fetch)
+    assert cn_hk_market.fetch_cn_hk_quote_metrics(ticker)["volume"] == expected
+
+
 def test_sh_alias_uses_the_same_cn_provider_codes_as_ss():
     symbol = " 600519.sh "
     assert cn_hk_market.detect_market(symbol) == "CN"
@@ -262,6 +275,7 @@ def test_cn_quote_falls_back_to_tencent_when_eastmoney_disconnects(monkeypatch):
     assert result["source"] == "tencent_quote"
     assert result["name"] == "贵州茅台"
     assert result["last_price"] == 1185.49
+    assert result["volume"] == 3_960_800
 
 
 def test_hk_quote_falls_back_to_tencent_when_eastmoney_disconnects(monkeypatch):
@@ -287,6 +301,7 @@ def test_hk_quote_falls_back_to_tencent_when_eastmoney_disconnects(monkeypatch):
     assert result["market"] == "HK"
     assert result["name"] == "腾讯控股"
     assert result["last_price"] == 429.8
+    assert result["volume"] == 38_994_409
 
 
 def test_sina_quote_does_not_mislabel_daily_range_as_52week(monkeypatch):
@@ -312,6 +327,7 @@ def test_sina_quote_does_not_mislabel_daily_range_as_52week(monkeypatch):
     assert result is not None
     assert result["source"] == "sina_quote"
     assert result["last_price"] == 1478.0
+    assert result["volume"] == 3_123_456
     # 日内高低不得冒充 52 周区间
     assert result["week52_high"] is None
     assert result["week52_low"] is None

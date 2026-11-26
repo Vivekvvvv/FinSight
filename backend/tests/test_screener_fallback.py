@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-import sys
-import types
+import pytest
+
+from backend.tools import screener, screener_providers
 
 
 class _FakeFastInfo:
@@ -16,65 +15,17 @@ class _FakeTicker:
     fast_info = _FakeFastInfo()
 
 
-_ORIGINAL_MODULES = {
-    "backend.tools.env": sys.modules.get("backend.tools.env"),
-    "backend.tools.http": sys.modules.get("backend.tools.http"),
-}
-
-sys.modules.setdefault("yfinance", types.SimpleNamespace(Ticker=lambda _symbol: _FakeTicker()))
-sys.modules.setdefault(
-    "backend.tools.env",
-    types.SimpleNamespace(
-        ALPHA_VANTAGE_API_KEY="",
-        FMP_API_KEY="",
-        FINNHUB_API_KEY="",
-        MASSIVE_API_KEY="",
-        IEX_CLOUD_API_KEY="",
-        TIINGO_API_KEY="",
-        TWELVE_DATA_API_KEY="",
-        MARKETSTACK_API_KEY="",
-        TAVILY_API_KEY="",
-        EXA_API_KEY="",
-        OPENFIGI_API_KEY="",
-        EODHD_API_KEY="",
-        FRED_API_KEY="",
-        finnhub_client=None,
-    ),
-)
-sys.modules.setdefault(
-    "backend.tools.http",
-    types.SimpleNamespace(
-        _http_get=lambda *args, **kwargs: None,
-        _http_post=lambda *args, **kwargs: None,
-    ),
-)
-
-_SCREENER_PATH = Path(__file__).resolve().parents[1] / "tools" / "screener.py"
-_SPEC = importlib.util.spec_from_file_location("screener_under_test", _SCREENER_PATH)
-assert _SPEC and _SPEC.loader
-screener = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(screener)
-
-for _module_name, _module in _ORIGINAL_MODULES.items():
-    if _module is None:
-        sys.modules.pop(_module_name, None)
-    else:
-        sys.modules[_module_name] = _module
-
-from backend.tools import screener_providers
-
-
-import pytest
+@pytest.fixture(autouse=True)
+def _isolate_providers(monkeypatch):
+    monkeypatch.setattr(screener_providers, "ALPHA_VANTAGE_API_KEY", "")
+    monkeypatch.setattr(screener_providers, "_CN_HK_LIVE_UNAVAILABLE_UNTIL", {})
 
 
 @pytest.fixture(autouse=True)
 def _eastmoney_full_market_offline(monkeypatch):
     """本文件测的是 CN/HK fallback 链（eastmoney_quote / 静态池 / 冷却）。
 
-    screen_stocks 现在优先走 cn_screener 的东财全市场源（调用时 import 真实
-    模块，不受本文件顶部的 sys.modules 假注入控制）；不固定置为 None 的话，
-    境内环境会真连东财返回真数据，直接短路掉 fallback 链的全部断言，且
-    测试结果随网络/文件组合顺序漂移。"""
+    固定东财全市场源返回 None，使回退验证独立于网络和测试顺序。"""
     import backend.tools.cn_screener as _cn_screener
 
     monkeypatch.setattr(_cn_screener, "eastmoney_screen_stocks", lambda **kwargs: None)
@@ -228,6 +179,60 @@ def test_screener_cn_static_pool_fills_first_page_when_live_source_is_slow(monke
     assert result["count"] == 10
     assert len({item["symbol"] for item in result["items"]}) == 10
     assert screener._CN_HK_LIVE_UNAVAILABLE_UNTIL["CN"] > 0
+
+
+@pytest.mark.parametrize(("market", "symbols"), [
+    ("CN", ["600519.SS", "000001.SZ"]), ("HK", ["0700.HK", "9988.HK"]),
+])
+@pytest.mark.parametrize(("volume", "expected_count"), [(None, 0), (999, 0), (1000, 1)])
+def test_screener_volume_filter_requires_observed_volume(monkeypatch, market, symbols, volume, expected_count):
+    from backend.tools import cn_screener
+
+    cooldown = {}
+    monkeypatch.setattr(cn_screener, "eastmoney_screen_stocks", lambda **_kwargs: None)
+    monkeypatch.setattr(screener_providers, "_POPULAR_TICKERS", {market: symbols})
+    monkeypatch.setattr(screener_providers, "_CN_HK_LIVE_UNAVAILABLE_UNTIL", cooldown)
+    monkeypatch.setattr(screener_providers, "fetch_cn_hk_quote_metrics", lambda symbol, **_kwargs: {
+        "symbol": symbol, "last_price": 20, "market_cap": 2000,
+        "volume": volume if symbol == symbols[0] else None,
+    })
+    monkeypatch.setattr(screener_providers, "_static_fallback_items", lambda *_args: [
+        {"symbol": symbols[1], "volume": 10_000_000},
+    ])
+
+    result = screener.screen_stocks(market=market, filters={"volumeMoreThan": 1000}, limit=2)
+
+    assert result["count"] == expected_count
+    assert [item["volume"] for item in result["items"]] == ([1000] if expected_count else [])
+    assert cooldown == {}
+
+
+@pytest.mark.parametrize(("key", "field", "wrong"), [
+    ("priceMoreThan", "last_price", 999),
+    ("priceLowerThan", "last_price", 1001),
+    ("marketCapMoreThan", "market_cap", 999),
+    ("marketCapLowerThan", "market_cap", 1001),
+])
+def test_cn_hk_price_and_cap_filters_require_observations(monkeypatch, key, field, wrong):
+    symbols = ["0700.HK", "9988.HK"]
+    monkeypatch.setattr(screener_providers, "_POPULAR_TICKERS", {"HK": symbols})
+    monkeypatch.setattr(screener_providers, "_CN_HK_LIVE_UNAVAILABLE_UNTIL", {})
+    rows = {
+        symbols[0]: {"last_price": 1000, "market_cap": 1000, field: None},
+        symbols[1]: {"last_price": 1000, "market_cap": 1000, field: wrong},
+    }
+    monkeypatch.setattr(screener_providers, "fetch_cn_hk_quote_metrics", lambda symbol, **_kw: rows[symbol])
+    monkeypatch.setattr(screener_providers, "_static_fallback_items", lambda *_args: [
+        {"symbol": "0005.HK", "price": 1000, "market_cap": 1000},
+    ])
+
+    result = screener_providers._cn_hk_popular_stocks("HK", {key: 1000}, 2, "marketCap", "desc")
+    assert result["items"] == []
+
+    rows[symbols[1]][field] = 1000
+    result = screener_providers._cn_hk_popular_stocks("HK", {key: 1000}, 2, "marketCap", "desc")
+    assert [row["symbol"] for row in result["items"]] == [symbols[1]]
+    assert result["capability_note"] == "当前仅返回满足数值条件且有实测数据的标的。"
 
 
 def test_screener_hk_static_pool_fills_first_page_when_live_source_is_slow(monkeypatch):

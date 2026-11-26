@@ -44,6 +44,9 @@ _CN_HK_LIVE_UNAVAILABLE_UNTIL: dict[str, float] = {"CN": 0.0, "HK": 0.0}
 
 _CN_HK_LIVE_COOLDOWN_SECONDS = 180
 
+_CN_HK_OBSERVED_FILTERS = (
+    "priceMoreThan", "priceLowerThan", "marketCapMoreThan", "marketCapLowerThan", "volumeMoreThan",
+)
 
 _YF_SCREENER_MAP = {
     "US": "most_actives",  # Most active US stocks
@@ -327,10 +330,14 @@ def _cn_hk_popular_stocks(
 
     items: list[dict[str, Any]] = []
     candidates = _POPULAR_TICKERS.get(market_norm, [])
+    observed_filter_active = isinstance(filters, dict) and any(
+        _clean_float(filters.get(key)) is not None for key in _CN_HK_OBSERVED_FILTERS
+    )
     target_limit = max(1, min(limit, len(candidates) or limit))
     live_allowed = time.monotonic() >= _CN_HK_LIVE_UNAVAILABLE_UNTIL.get(market_norm, 0.0)
     if live_allowed:
         max_live_probes = min(len(candidates), target_limit, 2)
+        received_live_quote = False
         for symbol in candidates[:max_live_probes]:
             try:
                 metrics = fetch_cn_hk_quote_metrics(symbol, timeout=1)
@@ -338,6 +345,7 @@ def _cn_hk_popular_stocks(
                 metrics = None
             if not isinstance(metrics, dict):
                 continue
+            received_live_quote = True
             item = _build_cn_hk_item(symbol=symbol, market=market_norm, metrics=metrics)
             if not _passes_screener_filters(item, filters):
                 continue
@@ -345,12 +353,12 @@ def _cn_hk_popular_stocks(
             if len(items) >= target_limit:
                 break
 
-        if not items and max_live_probes:
+        if not received_live_quote and max_live_probes:
             _CN_HK_LIVE_UNAVAILABLE_UNTIL[market_norm] = time.monotonic() + _CN_HK_LIVE_COOLDOWN_SECONDS
 
     seen = {str(item.get("symbol") or "").upper() for item in items}
     used_static_fallback = False
-    if len(items) < target_limit:
+    if len(items) < target_limit and not observed_filter_active:
         for item in _static_fallback_items(market_norm, filters):
             symbol = str(item.get("symbol") or "").upper()
             if not symbol or symbol in seen:
@@ -387,6 +395,12 @@ def _cn_hk_popular_stocks(
     for item in sliced:
         item.pop("_live", None)
         item.pop("_source", None)
+    if observed_filter_active:
+        capability_note = "当前仅返回满足数值条件且有实测数据的标的。"
+    elif live_count:
+        capability_note = "当前使用免费行情源；请求较慢的标的会由内置候选池补齐。"
+    else:
+        capability_note = "CN/HK 免费行情源暂时较慢，当前使用内置候选池。"
     return {
         "success": True,
         "market": market_norm,
@@ -397,11 +411,7 @@ def _cn_hk_popular_stocks(
         "results": sliced,
         "source": result_source,
         "warning": "live_fallback_unavailable" if used_static_fallback and not live_count else None,
-        "capability_note": (
-            "当前使用免费行情源；请求较慢的标的会由内置候选池补齐。"
-            if live_count
-            else "CN/HK 免费行情源暂时较慢，当前使用内置候选池。"
-        ),
+        "capability_note": capability_note,
     }
 
 
@@ -411,15 +421,15 @@ def _passes_screener_filters(item: dict[str, Any], filters: dict[str, Any] | Non
     price = _clean_float(item.get("price"))
     market_cap = _clean_float(item.get("market_cap"))
     volume = _clean_float(item.get("volume"))
-    if (threshold := _clean_float(active.get("priceMoreThan"))) is not None and price is not None and price < threshold:
+    if (threshold := _clean_float(active.get("priceMoreThan"))) is not None and (price is None or price < threshold):
         return False
-    if (threshold := _clean_float(active.get("priceLowerThan"))) is not None and price is not None and price > threshold:
+    if (threshold := _clean_float(active.get("priceLowerThan"))) is not None and (price is None or price > threshold):
         return False
-    if (threshold := _clean_float(active.get("marketCapMoreThan"))) is not None and market_cap is not None and market_cap < threshold:
+    if (threshold := _clean_float(active.get("marketCapMoreThan"))) is not None and (market_cap is None or market_cap < threshold):
         return False
-    if (threshold := _clean_float(active.get("marketCapLowerThan"))) is not None and market_cap is not None and market_cap > threshold:
+    if (threshold := _clean_float(active.get("marketCapLowerThan"))) is not None and (market_cap is None or market_cap > threshold):
         return False
-    if (threshold := _clean_float(active.get("volumeMoreThan"))) is not None and volume is not None and volume < threshold:
+    if (threshold := _clean_float(active.get("volumeMoreThan"))) is not None and (volume is None or volume < threshold):
         return False
     return True
 
@@ -433,6 +443,7 @@ def _build_cn_hk_item(*, symbol: str, market: str, metrics: dict[str, Any]) -> d
     static = static_by_symbol.get(symbol.upper(), {})
     last_price = _clean_float(metrics.get("last_price"))
     market_cap = _clean_float(metrics.get("market_cap"))
+    volume = _clean_float(metrics.get("volume"))
     return {
         "symbol": str(metrics.get("symbol") or symbol).upper(),
         "name": str(metrics.get("name") or static.get("name") or symbol).strip(),
@@ -442,7 +453,7 @@ def _build_cn_hk_item(*, symbol: str, market: str, metrics: dict[str, Any]) -> d
         "exchange": static.get("exchange") or ("HKEX" if market == "HK" else "Shanghai/Shenzhen"),
         "price": last_price,
         "market_cap": market_cap,
-        "volume": None,
+        "volume": volume if volume is not None and volume >= 0 else None,
         "beta": None,
         "dividend": None,
         "change_percent": None,

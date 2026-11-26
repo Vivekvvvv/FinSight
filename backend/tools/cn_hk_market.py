@@ -149,6 +149,7 @@ def _parse_tencent_quote(ticker: str, text: str) -> dict[str, Any] | None:
         "market": market,
         "name": parts[1].strip() or normalize_ticker(ticker),
         "last_price": price,
+        "volume": _quote_volume(parts[6], lots=market == "CN"),
         "market_cap": safe_float(cap * 100_000_000) if len(parts) > 45 and (cap := safe_float(parts[45])) is not None and cap > 0 else None,
         "trailing_pe": safe_float(parts[39]) if len(parts) > 39 else None,
         "forward_pe": None,
@@ -181,6 +182,7 @@ def _parse_sina_cn_quote(ticker: str, text: str) -> dict[str, Any] | None:
         "market": "CN",
         "name": parts[0].strip() or normalize_ticker(ticker),
         "last_price": price,
+        "volume": _quote_volume(parts[8]),
         "market_cap": None,
         "trailing_pe": None,
         "forward_pe": None,
@@ -282,6 +284,13 @@ def _has_any_metric(result: dict[str, Any], metric_fields: tuple[str, ...]) -> b
     return False
 
 
+def _quote_volume(value: Any, *, lots: bool = False) -> float | None:
+    volume = safe_float(value)
+    if volume is None or volume < 0:
+        return None
+    return safe_float(volume * 100) if lots else volume
+
+
 def fetch_cn_hk_quote_metrics(ticker: str, *, timeout: int | None = None) -> dict[str, Any] | None:
     ticker_norm = normalize_ticker(ticker)
     market = detect_market(ticker_norm)
@@ -296,7 +305,7 @@ def fetch_cn_hk_quote_metrics(ticker: str, *, timeout: int | None = None) -> dic
         _EASTMONEY_QUOTE_URL,
         {
             "secid": secid,
-            "fields": "f43,f57,f58,f59,f116,f162,f167,f170,f168,f169,f174,f175",
+            "fields": "f43,f47,f57,f58,f59,f116,f162,f167,f170,f168,f169,f174,f175",
         },
         timeout=timeout,
     )
@@ -318,6 +327,7 @@ def fetch_cn_hk_quote_metrics(ticker: str, *, timeout: int | None = None) -> dic
         "market": market,
         "name": name.strip() if isinstance(name := data.get("f58"), str) and name.strip() else ticker_norm,
         "last_price": _price_from_raw(data.get("f43"), decimals),
+        "volume": _quote_volume(data.get("f47"), lots=market == "CN"),
         "market_cap": cap if (cap := safe_float(data.get("f116"))) is not None and cap > 0 else None,
         "trailing_pe": _percent_div_100(data.get("f162")),
         "forward_pe": None,
