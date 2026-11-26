@@ -11,29 +11,11 @@ from typing import Any, Literal, Optional
 from backend.services import research_notes
 from backend.services.report_index import get_report_index_store
 from backend.tools._item import iter_dict_items, text_or
+from backend.utils.iso_time import parse_iso_or_none as _parse_iso_or_none
 from backend.utils.quote import safe_float, safe_int
 
 
 EventType = Literal["report", "alert", "note", "risk", "evidence", "watchlist"]
-
-
-def _parse_iso_or_none(value: Any) -> Optional[datetime]:
-    """解析 ISO 时间字符串为 datetime，失败返回 None"""
-    if not value:
-        return None
-    try:
-        if isinstance(value, str):
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            # naive 值由 datetime.now().isoformat() 写入（report/ir.py、
-            # report/validator.py、report_generator.py）——本机时间，先按本地
-            # 时区还原再归一 UTC；直接补 UTC 会把中国区写入错置 +8h，且 naive
-            # 与 aware 的 from_dt/to_dt 比较会抛 TypeError 让接口 500。
-            if dt.tzinfo is None:
-                dt = dt.astimezone(timezone.utc)
-            return dt
-        return None
-    except (ValueError, AttributeError):
-        return None
 
 
 def _format_iso(dt: datetime) -> str:
@@ -46,16 +28,17 @@ def _collect_report_events(
     session_id: str,
     from_dt: Optional[datetime],
     to_dt: Optional[datetime],
+    limit: int,
 ) -> list[dict[str, Any]]:
     """从报告索引收集事件"""
     store = get_report_index_store()
 
-    # 获取该 ticker 的所有报告
     reports = store.list_reports(
         session_id=session_id,
         ticker=symbol,
         sort_by="generated_at_desc",
-        limit=100,
+        limit=limit,
+        generated_at_range=(from_dt, to_dt),
     )
 
     events = []
@@ -66,12 +49,6 @@ def _collect_report_events(
             continue
         occurred_at = _parse_iso_or_none(report.get("generated_at"))
         if not occurred_at:
-            continue
-
-        # 时间范围过滤
-        if from_dt and occurred_at < from_dt:
-            continue
-        if to_dt and occurred_at > to_dt:
             continue
 
         # 判断严重度
@@ -118,13 +95,15 @@ def _collect_note_events(
     user_id: str,
     from_dt: Optional[datetime],
     to_dt: Optional[datetime],
+    limit: int,
 ) -> list[dict[str, Any]]:
     """从研究笔记收集事件"""
     notes = research_notes.list_notes(
         session_id=session_id,
         user_id=user_id,
         ticker=symbol,
-        limit=100,
+        limit=limit,
+        updated_at_range=(from_dt, to_dt),
     )
 
     events = []
@@ -134,12 +113,6 @@ def _collect_note_events(
         # 使用 updated_at 作为事件时间
         occurred_at = _parse_iso_or_none(note.get("updated_at"))
         if not occurred_at:
-            continue
-
-        # 时间范围过滤
-        if from_dt and occurred_at < from_dt:
-            continue
-        if to_dt and occurred_at > to_dt:
             continue
 
         # 笔记事件通常是中等重要性
@@ -203,10 +176,10 @@ def get_timeline(
 
     # 根据 event_type 决定收集哪些来源
     if event_type is None or event_type == "report":
-        all_events.extend(_collect_report_events(symbol, session_id, from_dt, to_dt))
+        all_events.extend(_collect_report_events(symbol, session_id, from_dt, to_dt, limit))
 
     if event_type is None or event_type == "note":
-        all_events.extend(_collect_note_events(symbol, session_id, user_id, from_dt, to_dt))
+        all_events.extend(_collect_note_events(symbol, session_id, user_id, from_dt, to_dt, limit))
 
     # TODO: 未来添加更多来源
     # if event_type is None or event_type == "alert":

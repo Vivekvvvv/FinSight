@@ -6,7 +6,7 @@ import pytest
 from datetime import datetime, timezone, timedelta
 
 from backend.services import timeline_service, research_notes
-from backend.services.report_index import get_report_index_store
+from backend.services.report_index import ReportIndexStore, get_report_index_store
 
 
 @pytest.fixture
@@ -419,6 +419,52 @@ def test_time_range_filter(clean_state):
 
     finally:
         research_notes.delete_note(note_id)
+
+
+@pytest.mark.parametrize("event_type", ["report", "note"])
+def test_timeline_filters_history_before_applying_limit(tmp_path, monkeypatch, event_type):
+    monkeypatch.setenv("REPORT_INDEX_SQLITE_PATH", str(tmp_path / "reports.sqlite"))
+    monkeypatch.setattr(research_notes, "_DB_PATH", tmp_path / "notes.sqlite")
+    start = datetime(2026, 1, 1, 8, 0, 0, 123456, tzinfo=timezone.utc)
+    # 旧报告使用服务器本地时间。笔记的时区偏移与 UTC 查询边界不同。
+    stored_start = (
+        start.astimezone().replace(tzinfo=None).isoformat()
+        if event_type == "report"
+        else start.astimezone(timezone(timedelta(hours=8))).isoformat()
+    )
+    timestamps = [
+        (start - timedelta(microseconds=1)).isoformat(),
+        stored_start,
+        *((start + timedelta(days=day)).isoformat() for day in range(1, 102)),
+    ]
+    if event_type == "report":
+        store = ReportIndexStore()
+        monkeypatch.setattr(timeline_service, "get_report_index_store", lambda: store)
+        for index, stamp in enumerate(timestamps):
+            store.upsert_report(session_id="history", report={
+                "report_id": f"item-{index}", "ticker": "AAPL", "generated_at": stamp,
+            })
+    else:
+        with research_notes._connect() as conn:
+            conn.executemany(
+                """INSERT INTO research_notes
+                   (note_id, session_id, user_id, ticker, title, created_at, updated_at)
+                   VALUES (?, 'history', 'owner', 'AAPL', 'Historical note', ?, ?)""",
+                [(f"item-{index}", stamp, stamp) for index, stamp in enumerate(timestamps)],
+            )
+
+    events = timeline_service.get_timeline(
+        "AAPL", "history", "owner", event_type=event_type,
+        from_date=start.isoformat(), to_date=start.isoformat(), limit=10,
+    )
+    assert [event["id"] for event in events] == [f"{event_type}_item-1"]
+
+    events = timeline_service.get_timeline(
+        "AAPL", "history", "owner", event_type=event_type, limit=102,
+    )
+    assert len(events) == 102
+    assert events[0]["id"] == f"{event_type}_item-102"
+    assert events[-1]["id"] == f"{event_type}_item-1"
 
 
 def test_naive_generated_at_does_not_crash_range_filter(clean_state):

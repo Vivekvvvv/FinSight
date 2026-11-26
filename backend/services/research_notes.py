@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from backend.utils.iso_time import iso_utc_microseconds, utc_microseconds
 from backend.utils.strict_json import json_loads_strict
 
 # 数据库路径
@@ -282,6 +283,8 @@ def list_notes(
     ticker: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    *,
+    updated_at_range: tuple[datetime | None, datetime | None] | None = None,
 ) -> list[dict[str, Any]]:
     """列出笔记
 
@@ -291,31 +294,38 @@ def list_notes(
         ticker: 筛选标的（可选）
         limit: 返回数量限制
         offset: 偏移量
+        updated_at_range: 可选的更新时间范围，边界包含在内
 
     Returns:
         笔记列表（按更新时间倒序）
     """
+    sql = """
+        SELECT note_id, session_id, user_id, ticker, title, content, tags_json, created_at, updated_at
+        FROM research_notes
+        WHERE session_id = ? AND user_id = ? AND deleted = 0
+    """
+    args: list[Any] = [session_id, user_id]
+    if ticker:
+        sql += " AND ticker = ? COLLATE NOCASE"
+        args.append(ticker)
+    order = "updated_at"
+    if updated_at_range is not None:
+        order = "iso_utc_microseconds(updated_at)"
+        sql += " AND iso_utc_microseconds(updated_at) IS NOT NULL"
+        start, end = updated_at_range
+        if start is not None:
+            sql += " AND iso_utc_microseconds(updated_at) >= ?"
+            args.append(utc_microseconds(start))
+        if end is not None:
+            sql += " AND iso_utc_microseconds(updated_at) <= ?"
+            args.append(utc_microseconds(end))
+    sql += f" ORDER BY {order} DESC LIMIT ? OFFSET ?"
+    args.extend([limit, offset])
+
     with _db_lock, _connect() as conn:
-        if ticker:
-            rows = conn.execute("""
-                SELECT note_id, session_id, user_id, ticker,
-                       title, content, tags_json,
-                       created_at, updated_at
-                FROM research_notes
-                WHERE session_id = ? AND user_id = ? AND ticker = ? COLLATE NOCASE AND deleted = 0
-                ORDER BY updated_at DESC
-                LIMIT ? OFFSET ?
-            """, (session_id, user_id, ticker, limit, offset)).fetchall()
-        else:
-            rows = conn.execute("""
-                SELECT note_id, session_id, user_id, ticker,
-                       title, content, tags_json,
-                       created_at, updated_at
-                FROM research_notes
-                WHERE session_id = ? AND user_id = ? AND deleted = 0
-                ORDER BY updated_at DESC
-                LIMIT ? OFFSET ?
-            """, (session_id, user_id, limit, offset)).fetchall()
+        if updated_at_range is not None:
+            conn.create_function("iso_utc_microseconds", 1, iso_utc_microseconds, deterministic=True)
+        rows = conn.execute(sql, args).fetchall()
 
         result = []
         for row in rows:

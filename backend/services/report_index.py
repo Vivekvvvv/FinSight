@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from backend.report.quality_engine import apply_quality_to_report
+from backend.utils.iso_time import iso_utc_microseconds, utc_microseconds
 from backend.utils.quote import safe_float, safe_int
 from backend.utils.strict_json import json_loads_strict
 
@@ -383,6 +384,7 @@ class ReportIndexStore:
         sort_by: str = "generated_at_desc",
         include_blocked: bool = False,
         limit: int = 50,
+        generated_at_range: tuple[datetime | None, datetime | None] | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
             SELECT report_id, session_id, ticker, title, summary, generated_at,
@@ -413,6 +415,15 @@ class ReportIndexStore:
         if date_to:
             sql += " AND julianday(generated_at) <= julianday(?)"
             args.append(date_to.strip())
+        if generated_at_range is not None:
+            sql += " AND iso_utc_microseconds(generated_at) IS NOT NULL"
+            start, end = generated_at_range
+            if start is not None:
+                sql += " AND iso_utc_microseconds(generated_at) >= ?"
+                args.append(utc_microseconds(start))
+            if end is not None:
+                sql += " AND iso_utc_microseconds(generated_at) <= ?"
+                args.append(utc_microseconds(end))
         if tag:
             sql += """
                 AND EXISTS (
@@ -439,17 +450,22 @@ class ReportIndexStore:
             sql += " AND publishable = 1"
 
         # Sorting
+        generated_at_order = (
+            "iso_utc_microseconds(generated_at)" if generated_at_range is not None else "julianday(generated_at)"
+        )
         _SORT_MAP = {
-            "generated_at_desc": "julianday(generated_at) DESC",
-            "generated_at_asc":  "julianday(generated_at) ASC",
+            "generated_at_desc": f"{generated_at_order} DESC",
+            "generated_at_asc": f"{generated_at_order} ASC",
             "confidence_desc":   "confidence_score DESC NULLS LAST",
             "updated_at_desc":   "updated_at DESC",
         }
-        order = _SORT_MAP.get(str(sort_by or ""), "julianday(generated_at) DESC")
+        order = _SORT_MAP.get(str(sort_by or ""), _SORT_MAP["generated_at_desc"])
         sql += f" ORDER BY {order} LIMIT ?"
         args.append(max(1, min(500, safe_int(limit, 100) or 100)))
 
         with self._connect() as conn:
+            if generated_at_range is not None:
+                conn.create_function("iso_utc_microseconds", 1, iso_utc_microseconds, deterministic=True)
             rows = conn.execute(sql, args).fetchall()
             result: list[dict[str, Any]] = []
             for row in rows:
