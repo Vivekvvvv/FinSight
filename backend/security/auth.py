@@ -122,7 +122,7 @@ def principal_from_api_key(api_key: str) -> Principal:
     role = "admin" if secure_secret_in(api_key, admin_keys) else "user"
     return Principal(
         user_id=_safe_principal_user_id(os.getenv("API_AUTH_DEFAULT_USER_ID"), api_key_fingerprint(api_key)),
-        email=os.getenv("API_AUTH_DEFAULT_EMAIL") or "api-user@example.invalid",
+        email=str(os.getenv("API_AUTH_DEFAULT_EMAIL") or "").strip() or None,
         role=role,
         auth_type="api_key",
     )
