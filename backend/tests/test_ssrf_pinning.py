@@ -7,6 +7,8 @@ HTTPS 的 SNI/证书验证仍用域名；重定向禁自动、逐跳校验。
 """
 from __future__ import annotations
 
+import pytest
+
 import backend.security.ssrf as ssrf
 import backend.security.pinned_http as ph
 
@@ -45,6 +47,41 @@ def test_resolve_any_private_ip_blocks_whole_host(monkeypatch):
 def test_resolve_static_loopback_blocked():
     assert ssrf.resolve_safe_target("http://127.0.0.1/admin") is None
     assert ssrf.resolve_safe_target("http://localhost/x") is None
+
+
+@pytest.mark.parametrize("address", ["100.64.0.0", "100.100.100.200", "100.127.255.255"])
+def test_shared_network_literals_are_blocked(address):
+    url = f"http://{address}/latest/meta-data/"
+    assert ssrf.is_safe_url(url) is False
+    assert ssrf.resolve_safe_target(url) is None
+
+
+@pytest.mark.parametrize("shared_first", [False, True])
+def test_dns_shared_network_address_blocks_the_whole_host(monkeypatch, shared_first):
+    addresses = ["93.184.216.34", "100.100.100.200"]
+    if shared_first:
+        addresses.reverse()
+    monkeypatch.setattr(
+        ssrf.socket, "getaddrinfo",
+        lambda _host, port, *_args, **_kwargs: [
+            info for address in addresses for info in _addrinfo(address, port)
+        ],
+    )
+    assert ssrf.is_safe_url("https://example.com/path") is False
+    assert ssrf.resolve_safe_target("https://example.com/path") is None
+
+
+def test_shared_network_redirect_is_blocked_before_connecting(monkeypatch):
+    monkeypatch.setattr(
+        ssrf.socket, "getaddrinfo",
+        lambda _host, port, *_args, **_kwargs: _addrinfo("93.184.216.34", port),
+    )
+    calls = _capture_request(
+        monkeypatch,
+        lambda _number: _Resp(302, headers={"Location": "http://100.100.100.200/latest/meta-data/"}),
+    )
+    assert ph.safe_pinned_get("https://example.com/path", timeout=5) is None
+    assert len(calls) == 1
 
 
 def test_resolve_non_http_scheme_blocked():

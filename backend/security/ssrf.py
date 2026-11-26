@@ -26,13 +26,14 @@ def url_has_credentials(url: str) -> bool:
 
 
 def _ip_is_blocked(ip: ipaddress._BaseAddress) -> bool:
-    """内网/环回/链路本地/保留/组播地址一律拦截。"""
+    """非公网、保留和组播地址一律拦截，包括云共享地址网段。"""
     return bool(
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
+        or not ip.is_global
     )
 
 
