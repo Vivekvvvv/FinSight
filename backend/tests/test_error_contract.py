@@ -192,7 +192,9 @@ def test_portfolio_optimize_internal_error_is_redacted(client, monkeypatch):
         tools,
         "get_stock_historical_data",
         lambda *_args, **_kwargs: {
-            "kline_data": [{"close": value} for value in range(1, 22)]
+            "kline_data": [
+                {"time": f"2025-01-{value:02d}", "close": value} for value in range(1, 22)
+            ]
         },
     )
 

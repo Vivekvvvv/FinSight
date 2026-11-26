@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import os
 import re
 from typing import Annotated, Any
@@ -438,9 +437,9 @@ def optimize_portfolio_endpoint(request: PortfolioOptimizeRequest):
     tickers = [t.strip().upper() for t in request.tickers]
 
     from backend.tools import get_stock_historical_data
-    from backend.services.portfolio_optimizer import optimize_portfolio
+    from backend.services.portfolio_optimizer import daily_return_periods, optimize_portfolio
 
-    returns_matrix: list[list[float]] = []
+    returns_by_ticker = {}
     failed: list[str] = []
     # 取数整体失败和"历史太短"都进不了 returns_matrix，但成因不同：前者是
     # provider 返回 {"error": ...}（全部数据源失败），后者是标的真的没有足够
@@ -469,56 +468,26 @@ def optimize_portfolio_endpoint(request: PortfolioOptimizeRequest):
                 if not isinstance(kline, list):
                     fetch_failed.append(t)
                     continue
-            closes = []
-            for point in kline:
-                if (not isinstance(point, dict) or point.get("error") or point.get("success") is False
-                    or str(point.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}):
-                    continue
-                if any(value is not None and str(value).strip().upper() != t
-                       for value in (point.get("ticker"), point.get("symbol"))):
-                    continue
-                close = safe_float(point.get("close"))
-                if close is not None and close > 0:
-                    closes.append(close)
-            # optimizer 要求 >=20 个日收益率（shape[1]>=20）＝>=21 个收盘价；
-            # 门槛写 <20 会放过恰好 20 收盘价的短历史 ticker（新 IPO），
-            # min_len 对齐后 optimizer 抛 ValueError → 整个请求 500，
-            # 数据充足的其他 ticker 也拿不到结果。
-            if len(closes) < 21:
+            periods = daily_return_periods(kline, t)
+            if len(periods) < 20:
                 failed.append(t)
                 continue
-            # 导出收益率也要过有限护栏：close 只保证有限且 >0，c0 为极小
-            # 有限值（如 1e-320）时 c1/c0 比值溢出 inf——inf 进 returns_matrix
-            # 经 np.cov/mean 产 nan，前沿点/夏普组合全吐 NaN 进响应 JSON
-            # （同 895e341 risk_attribution 派生溢出修复类）。
-            daily_returns = [
-                r for r in (
-                    (closes[i] - closes[i - 1]) / closes[i - 1]
-                    for i in range(1, len(closes))
-                )
-                if math.isfinite(r)
-            ]
-            # 过滤后再核门槛：剔除溢出点可能使有效收益率 <20，按数据不足
-            # 计入 failed（同 21 收盘价门槛语义），别让 optimizer 抛 500。
-            if len(daily_returns) < 20:
-                failed.append(t)
-                continue
-            returns_matrix.append(daily_returns)
+            returns_by_ticker[t] = periods
         except Exception as e:
             logger.warning("获取历史数据失败")
             fetch_failed.append(t)
 
-    valid_tickers = [
-        t for t in tickers if t not in failed and t not in fetch_failed
-    ]
+    valid_tickers = list(returns_by_ticker)
     if len(valid_tickers) < 2:
         if fetch_failed:
             raise HTTPException(status_code=502, detail=f"Historical data unavailable: {fetch_failed}")
         raise HTTPException(status_code=422, detail=f"有效股票不足2只，失败: {failed}")
 
-    # 对齐数据长度
-    min_len = min(len(r) for r in returns_matrix)
-    aligned = [r[-min_len:] for r in returns_matrix]
+    # 起止日期都相同的收益率才能作为同一个协方差观测值。
+    common_periods = sorted(set.intersection(*(set(periods) for periods in returns_by_ticker.values())))
+    if len(common_periods) < 20:
+        raise HTTPException(status_code=422, detail="共同收益区间不足，至少需要 20 个区间")
+    aligned = [[returns_by_ticker[t][period] for period in common_periods] for t in valid_tickers]
 
     try:
         result = optimize_portfolio(

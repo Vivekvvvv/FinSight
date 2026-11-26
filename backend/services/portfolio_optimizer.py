@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
@@ -14,6 +15,39 @@ from backend.utils.quote import safe_float
 logger = logging.getLogger(__name__)
 
 _TRADING_DAYS = 252
+
+
+def daily_return_periods(kline: list[Any], ticker: str) -> dict[tuple[date, date], float]:
+    closes: dict[date, float | None] = {}
+    for point in kline:
+        if not isinstance(point, dict) or not isinstance(point.get("time"), str):
+            continue
+        try:
+            day = datetime.fromisoformat(point["time"].strip()).date()
+        except ValueError:
+            continue
+
+        if (point.get("error") or point.get("success") is False
+                or str(point.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}
+                or any(value is not None and str(value).strip().upper() != ticker
+                       for value in (point.get("ticker"), point.get("symbol")))):
+            closes.setdefault(day, None)
+            continue
+        close = safe_float(point.get("close"))
+        if close is not None and close > 0:
+            closes[day] = close
+        else:
+            closes.setdefault(day, None)
+
+    observations = sorted(closes.items())
+    periods = {}
+    for (start, previous), (end, close) in zip(observations, observations[1:]):
+        if previous is None or close is None:
+            continue
+        value = (close - previous) / previous
+        if math.isfinite(value):
+            periods[start, end] = value
+    return periods
 
 
 def _sharpe_ratio(expected_return: float, volatility: float, risk_free_rate: float) -> float:

@@ -4,9 +4,79 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import date, timedelta
+
 import pytest
 
 from backend.services.portfolio_optimizer import optimize_portfolio
+
+
+def _daily_bars(closes, start=date(2025, 1, 2)):
+    return [
+        {"time": (start + timedelta(days=i)).isoformat(), "close": close}
+        for i, close in enumerate(closes)
+    ]
+
+
+def test_optimizer_rejects_histories_without_common_return_periods(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend import tools
+    from backend.api.portfolio_router import portfolio_router
+
+    prices = [100 + i + 3 * (i % 3) for i in range(40)]
+    histories = {"AAA": _daily_bars(prices), "BBB": _daily_bars(prices, date(2025, 3, 2))}
+    monkeypatch.setattr(
+        tools, "get_stock_historical_data",
+        lambda ticker, **_kwargs: {"kline_data": histories[ticker]},
+    )
+    app = FastAPI()
+    app.include_router(portfolio_router)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/portfolio/optimize",
+            json={"tickers": ["AAA", "BBB"], "n_simulations": 100},
+        )
+
+    assert response.status_code == 422
+    assert "共同收益区间不足" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("gap", ["missing_bar", "invalid_close"])
+def test_optimizer_aligns_returns_by_both_dates_after_gaps(monkeypatch, gap):
+    from backend import tools
+    from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
+    from backend.services import portfolio_optimizer
+
+    prices = [100 + i + 3 * (i % 3) for i in range(40)]
+    rows = _daily_bars(prices)
+    incomplete = [dict(row) for row in rows]
+    if gap == "missing_bar":
+        incomplete.pop(15)
+    else:
+        incomplete[15]["close"] = None
+    histories = {"AAA": rows, "BBB": list(reversed(incomplete))}
+    monkeypatch.setattr(
+        tools, "get_stock_historical_data",
+        lambda ticker, **_kwargs: {"kline_data": histories[ticker]},
+    )
+    captured = {}
+
+    def observe(**kwargs):
+        captured.update(kwargs)
+        return optimize_portfolio(**kwargs)
+
+    monkeypatch.setattr(portfolio_optimizer, "optimize_portfolio", observe)
+    result = optimize_portfolio_endpoint(
+        PortfolioOptimizeRequest(tickers=["AAA", "BBB"], n_simulations=100)
+    )
+
+    expected = [(prices[i] - prices[i - 1]) / prices[i - 1]
+                for i in range(1, len(prices)) if i not in (15, 16)]
+    assert captured["returns_matrix"][0] == pytest.approx(expected)
+    assert captured["returns_matrix"][1] == pytest.approx(expected)
+    assert result["correlation_matrix"]["data"][0][1] == 1.0
 
 
 def test_optimizer_validation_failure_is_returned_as_422_not_500(monkeypatch):
@@ -15,7 +85,7 @@ def test_optimizer_validation_failure_is_returned_as_422_not_500(monkeypatch):
     from fastapi import HTTPException
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
     monkeypatch.setattr(tools, "get_stock_historical_data",
-                        lambda *args, **kwargs: {"kline_data": [{"close": 100 + i} for i in range(40)]})
+                        lambda *args, **kwargs: {"kline_data": _daily_bars(range(100, 140))})
     def invalid(**kwargs):
         raise ValueError("收益率或协方差计算溢出")
     monkeypatch.setattr(portfolio_optimizer, "optimize_portfolio", invalid)
@@ -39,7 +109,7 @@ def test_optimizer_excludes_price_rows_from_unrelated_instruments(monkeypatch, f
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
     def fetch(ticker, **kwargs):
-        rows = [{"close": 100 + i} for i in range(21 if ticker == "BAD" else 40)]
+        rows = _daily_bars(range(100, 121 if ticker == "BAD" else 140))
         if ticker == "BAD":
             rows[5][field] = "OTHER"
         return {"kline_data": rows}
@@ -53,7 +123,7 @@ def test_optimizer_excludes_failed_price_rows_before_counting_history(monkeypatc
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
     def fetch(ticker, **kwargs):
-        rows = [{"close": 100 + i} for i in range(21 if ticker == "BAD" else 40)]
+        rows = _daily_bars(range(100, 121 if ticker == "BAD" else 140))
         if ticker == "BAD":
             rows[5].update(failure)
         return {"kline_data": rows}
@@ -66,7 +136,7 @@ def test_optimizer_excludes_failed_price_rows_before_counting_history(monkeypatc
 def test_optimizer_cannot_accept_history_declared_for_another_stock(monkeypatch, field):
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
-    rows = [{"close": 100 + i} for i in range(40)]
+    rows = _daily_bars(range(100, 140))
     monkeypatch.setattr(tools, "get_stock_historical_data",
                         lambda ticker, **kwargs: {"kline_data": rows, **({field: "OTHER"} if ticker == "BAD" else {})})
     result = optimize_portfolio_endpoint(PortfolioOptimizeRequest(tickers=["BAD", "A", "B"], n_simulations=100))
@@ -78,7 +148,7 @@ def test_optimizer_cannot_accept_history_declared_for_another_stock(monkeypatch,
 def test_optimizer_endpoint_marks_invalid_kline_containers_as_fetch_failures(monkeypatch, invalid):
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
-    rows = [{"close": 100 + i} for i in range(40)]
+    rows = _daily_bars(range(100, 140))
     monkeypatch.setattr(tools, "get_stock_historical_data",
                         lambda ticker, **kwargs: {"kline_data": invalid if ticker == "BAD" else rows})
     result = optimize_portfolio_endpoint(PortfolioOptimizeRequest(tickers=["BAD", "A", "B"], n_simulations=100))
@@ -90,7 +160,7 @@ def test_optimizer_endpoint_marks_invalid_kline_containers_as_fetch_failures(mon
 def test_optimizer_endpoint_marks_invalid_provider_shapes_as_fetch_failures(monkeypatch, invalid):
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
-    rows = [{"close": 100 + i} for i in range(40)]
+    rows = _daily_bars(range(100, 140))
     monkeypatch.setattr(tools, "get_stock_historical_data",
                         lambda ticker, **kwargs: invalid if ticker == "BAD" else {"kline_data": rows})
     result = optimize_portfolio_endpoint(PortfolioOptimizeRequest(tickers=["BAD", "A", "B"], n_simulations=100))
@@ -102,7 +172,7 @@ def test_optimizer_endpoint_marks_invalid_provider_shapes_as_fetch_failures(monk
 def test_optimizer_endpoint_rejects_failed_history_envelopes(monkeypatch, failure):
     import backend.tools as tools
     from backend.api.portfolio_router import PortfolioOptimizeRequest, optimize_portfolio_endpoint
-    rows = [{"close": 100 + i} for i in range(40)]
+    rows = _daily_bars(range(100, 140))
     monkeypatch.setattr(tools, "get_stock_historical_data",
                         lambda ticker, **kwargs: {"kline_data": rows, **(failure if ticker == "BAD" else {})})
     result = optimize_portfolio_endpoint(PortfolioOptimizeRequest(tickers=["BAD", "A", "B"], n_simulations=100))
@@ -219,11 +289,7 @@ def test_short_history_ticker_marked_failed_not_500(monkeypatch):
     )
 
     def _kline(n: int) -> dict:
-        return {
-            "kline_data": [
-                {"close": 100.0 + i * 0.1} for i in range(n)
-            ]
-        }
+        return {"kline_data": _daily_bars(100.0 + i * 0.1 for i in range(n))}
 
     def fake_hist(ticker: str, *args, **kwargs):
         return _kline(20 if ticker == "IPO20" else 60)
@@ -253,7 +319,7 @@ def test_optimize_endpoint_does_not_report_upstream_failure_as_short_history(mon
         optimize_portfolio_endpoint,
     )
 
-    rows = [{"close": 100.0 + i * 0.1} for i in range(60)]
+    rows = _daily_bars(100.0 + i * 0.1 for i in range(60))
 
     def fake_hist(ticker: str, *args, **kwargs):
         if ticker == "DOWN":
@@ -285,7 +351,7 @@ def test_optimize_endpoint_filters_derived_non_finite_returns(monkeypatch):
     )
     from backend.services import portfolio_optimizer
 
-    rows = [{"close": c} for c in ([100.0] * 30 + [1e-320, 200.0])]
+    rows = _daily_bars([100.0] * 30 + [1e-320, 200.0])
     monkeypatch.setattr(
         tools_mod,
         "get_stock_historical_data",
