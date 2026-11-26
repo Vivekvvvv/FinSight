@@ -185,10 +185,12 @@ class _BGEM3Wrapper:
                 except (TypeError, ValueError, OverflowError, IndexError):
                     dense_row = []
                 if len(dense_row) != _BGE_M3_DIM or not all(math.isfinite(value) for value in dense_row):
-                    dense_row = _hash_embedding(text, _BGE_M3_DIM)
+                    _log_hash_fallback(reason="bge_invalid_dense_output")
+                    return _hash_encode_batch(texts, _BGE_M3_DIM)
                 dense_vecs.append(dense_row)
             else:
-                dense_vecs.append(_hash_embedding(text, _BGE_M3_DIM))
+                _log_hash_fallback(reason="bge_missing_dense_output")
+                return _hash_encode_batch(texts, _BGE_M3_DIM)
 
             if raw_sparse is not None:
                 try:

@@ -13,6 +13,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import create_engine, text
 
 from backend.rag.embedder import (
+    EmbeddingResult,
     EmbeddingService,
     SparseVector,
     get_embedding_service,
@@ -61,9 +62,17 @@ def _log_backend_fallback(*, reason: str, detail: str | None = None, backend_req
 # Embedding helpers (delegate to EmbeddingService)
 # ---------------------------------------------------------------------------
 
+def _encode_compatible(texts: list[str], embedder: EmbeddingService) -> EmbeddingResult:
+    result = embedder.encode(texts)
+    if result.model_name != embedder.model_name:
+        raise ValueError("RAG embedding model mismatch; refusing to mix vector spaces")
+    return result
+
+
 def _embed_text(text_value: str, embedder: EmbeddingService) -> tuple[list[float], SparseVector]:
     """Encode a single text into (dense_vector, sparse_vector)."""
-    return embedder.encode_single(text_value)
+    result = _encode_compatible([text_value], embedder)
+    return result.dense[0], result.sparse[0]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -185,7 +194,7 @@ class _InMemoryHybridStore:
         if pending:
             # Batch encode all contents
             contents = [p[2] for p in pending]
-            embed_result = self._embedder.encode(contents)
+            embed_result = _encode_compatible(contents, self._embedder)
 
             with self._lock:
                 for i, (key, payload, _content) in enumerate(pending):
@@ -477,7 +486,7 @@ class _PostgresHybridStore:
 
         if pending:
             contents = [p[1] for p in pending]
-            embed_result = self._embedder.encode(contents)
+            embed_result = _encode_compatible(contents, self._embedder)
             with self._engine.begin() as conn:
                 for i, (doc, content) in enumerate(pending):
                     embedding = embed_result.dense[i]
