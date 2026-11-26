@@ -9,6 +9,24 @@ from backend.agents.base_agent import BaseFinancialAgent, AgentOutput, ConflictC
 from backend.services.circuit_breaker import CircuitBreaker
 
 
+def _usable_history(payload: Any, ticker: str) -> dict[str, Any] | None:
+    if (not isinstance(payload, dict) or payload.get("error") or payload.get("success") is False
+            or str(payload.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}):
+        return None
+
+    def matches_instrument(row: dict[str, Any]) -> bool:
+        return all(value is None or str(value).strip().upper() == ticker
+                   for value in (row.get("ticker"), row.get("symbol")))
+
+    rows = payload.get("kline_data")
+    if not matches_instrument(payload) or not isinstance(rows, list):
+        return None
+    matching_rows = [row for row in iter_dict_items(rows) if matches_instrument(row)]
+    if not matching_rows:
+        return None
+    return {**payload, "ticker": ticker, "kline_data": matching_rows}
+
+
 class TechnicalAgent(BaseFinancialAgent):
     AGENT_NAME = "technical"
     CACHE_TTL = 1800  # 30 minutes
@@ -42,20 +60,23 @@ class TechnicalAgent(BaseFinancialAgent):
         return registry
 
     async def _initial_search(self, query: str, ticker: str) -> Dict[str, Any]:
+        ticker = ticker.strip().upper()
         cache_key = f"{ticker}:technical:kline"
         cached = self.cache.get(cache_key)
-        if cached:
-            return cached
+        if cached is not None:
+            history = _usable_history(cached, ticker)
+            if history is not None:
+                return history
+            self.cache.delete(cache_key)
 
         fetch = getattr(self.tools, "get_stock_historical_data", None)
         if not fetch:
             return {"error": "missing_kline_tool", "ticker": ticker}
 
-        data = fetch(ticker, period="6mo", interval="1d")
-        if isinstance(data, dict):
-            data.setdefault("ticker", ticker)
-            if data.get("kline_data"):
-                self.cache.set(cache_key, data, self.CACHE_TTL)
+        data = _usable_history(fetch(ticker, period="6mo", interval="1d"), ticker)
+        if data is None:
+            return {"error": "historical_data_unavailable", "ticker": ticker}
+        self.cache.set(cache_key, data, self.CACHE_TTL)
         return data
 
     async def _first_summary(self, data: Any) -> str:
@@ -88,7 +109,7 @@ class TechnicalAgent(BaseFinancialAgent):
             return "数据点不足，无法计算技术指标。"
 
         rsi_state_cn = {"overbought": "超买", "oversold": "超卖", "neutral": "中性"}.get(indicators['rsi_state'], indicators['rsi_state'])
-        momentum_cn = {"bullish": "多头", "bearish": "空头"}.get(indicators['momentum'], indicators['momentum'])
+        momentum_cn = {"bullish": "多头", "bearish": "空头", "neutral": "中性"}[indicators["momentum"]]
         trend_cn = {"uptrend": "上升趋势", "downtrend": "下降趋势", "sideways": "横盘震荡"}.get(indicators['trend'], indicators['trend'])
 
         parts = [
@@ -258,7 +279,12 @@ class TechnicalAgent(BaseFinancialAgent):
             elif rsi <= 30:
                 rsi_state = "oversold"
 
-        momentum = "bullish" if macd is not None and signal is not None and macd > signal else "bearish"
+        momentum = "neutral"
+        if macd is not None and signal is not None:
+            if macd > signal:
+                momentum = "bullish"
+            elif macd < signal:
+                momentum = "bearish"
 
         return {
             "close": close,
@@ -284,9 +310,12 @@ class TechnicalAgent(BaseFinancialAgent):
         if not isinstance(kline_data, list):
             return None, None
         for item in iter_dict_items(kline_data):
+            if (item.get("error") or item.get("success") is False
+                    or str(item.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}):
+                continue
             close = item.get("close")
             parsed_close = safe_float(close)
-            if parsed_close is None:
+            if parsed_close is None or parsed_close <= 0:
                 continue
             closes.append(parsed_close)
             last_time = item.get("time") or last_time

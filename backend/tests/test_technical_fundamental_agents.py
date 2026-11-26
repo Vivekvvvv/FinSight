@@ -15,6 +15,9 @@ class DummyCache:
     def set(self, key, value, ttl=None):
         self.store[key] = value
 
+    def delete(self, key):
+        self.store.pop(key, None)
+
 
 def _build_kline(count=120, start=100.0):
     data = []
@@ -50,6 +53,46 @@ async def test_technical_agent_indicators():
     assert "RSI" in result.summary
     assert result.evidence
     assert "mock_source" in result.data_sources
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", [
+    {"ticker": "MSFT"}, {"symbol": "MSFT"}, {"success": False},
+    {"error": "offline"}, {"status": " Failed "},
+])
+async def test_technical_agent_rejects_failed_or_unrelated_history_before_caching(marker):
+    cache = DummyCache()
+    bad = {"kline_data": _build_kline(), **marker}
+    good = {"ticker": "AAPL", "kline_data": _build_kline(), "source": "test"}
+    cache.store["AAPL:technical:kline"] = bad
+    tools = MagicMock()
+    tools.get_stock_historical_data.side_effect = [bad, good]
+    agent = TechnicalAgent(None, cache, tools)
+
+    rejected = await agent._initial_search("technical", "AAPL")
+    assert not rejected.get("kline_data")
+    assert agent._format_output("unavailable", rejected).evidence == []
+    assert not cache.store
+    assert await agent._initial_search("technical", "AAPL") == good
+    assert cache.store["AAPL:technical:kline"] == good
+
+
+@pytest.mark.asyncio
+async def test_technical_agent_excludes_other_instruments_from_valid_history():
+    cache = DummyCache()
+    payload = {"ticker": "AAPL", "kline_data": [
+        *_build_kline(), {"symbol": "MSFT", "close": 999, "time": "2025-07-02"},
+    ]}
+    tools = MagicMock()
+    tools.get_stock_historical_data.return_value = payload
+    agent = TechnicalAgent(None, cache, tools)
+
+    result = await agent._initial_search("technical", "AAPL")
+    indicators = agent._compute_indicators(result["kline_data"])
+
+    assert len(result["kline_data"]) == 120
+    assert len(payload["kline_data"]) == 121
+    assert indicators["close"] == pytest.approx(159.5)
 
 
 @pytest.mark.asyncio
@@ -369,6 +412,28 @@ def test_technical_flat_kline_no_fake_overbought_wording():
     summary = agent._deterministic_summary(flat_data)
     assert "超买" not in summary and "超卖" not in summary
 
+
+def test_technical_agent_reports_equal_macd_and_signal_as_neutral():
+    agent = TechnicalAgent(MagicMock(), DummyCache(), MagicMock())
+    data = {"ticker": "HALT", "kline_data": _flat_kline(), "source": "test"}
+
+    indicators = agent._compute_indicators(data["kline_data"])
+    assert indicators["macd"] == indicators["signal"] == 0.0
+    assert indicators["momentum"] == "neutral"
+    assert "（中性）" in agent._deterministic_summary(data).split("MACD", 1)[1]
+
+
+@pytest.mark.parametrize("bad_bar", [
+    {"close": 0}, {"close": -10}, {"close": 900, "success": False},
+    {"close": 900, "error": "unavailable"}, {"close": 900, "status": " Failed "},
+])
+def test_technical_agent_keeps_last_usable_close_and_date(bad_bar):
+    agent = TechnicalAgent(MagicMock(), DummyCache(), MagicMock())
+    rows = _flat_kline() + [{**bad_bar, "time": "2025-04-02"}]
+    indicators = agent._compute_indicators(rows)
+    assert indicators["close"] == 50.0
+    assert indicators["last_time"] == rows[-2]["time"]
+    assert indicators["momentum"] == "neutral"
 
 
 def test_technical_close_series_skips_poison_kline_items():
