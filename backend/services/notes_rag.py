@@ -48,14 +48,25 @@ def _conn() -> Iterator[sqlite3.Connection]:
 
 
 def _ensure_table() -> None:
+    from backend.services.research_notes import _ensure_tables
+
     with _lock, _conn() as c:
+        _ensure_tables(c)
+        c.execute("BEGIN IMMEDIATE")
         c.execute("""
             CREATE TABLE IF NOT EXISTS notes_vectors (
                 note_id   TEXT PRIMARY KEY,
                 vector_json TEXT NOT NULL,
-                updated_at  TEXT NOT NULL
+                updated_at  TEXT NOT NULL,
+                model_name TEXT,
+                vector_dim INTEGER
             )
         """)
+        columns = {row[1] for row in c.execute("PRAGMA table_info(notes_vectors)")}
+        if "model_name" not in columns:
+            c.execute("ALTER TABLE notes_vectors ADD COLUMN model_name TEXT")
+        if "vector_dim" not in columns:
+            c.execute("ALTER TABLE notes_vectors ADD COLUMN vector_dim INTEGER")
 
 
 _table_ready = False
@@ -78,7 +89,7 @@ def _get_embedder():
         return None
 
 
-def _embed(text: str) -> list[float] | None:
+def _embed(text: str) -> tuple[str, list[float]] | None:
     embedder = _get_embedder()
     if not embedder:
         return None
@@ -89,9 +100,11 @@ def _embed(text: str) -> list[float] | None:
             if any(isinstance(value, bool) for value in vecs[0]):
                 return None
             vector = [float(value) for value in vecs[0]]
-            if vector and all(math.isfinite(value) for value in vector):
-                return vector
-            logger.warning("embedding service returned a non-finite vector")
+            if not all(math.isfinite(value) for value in vector):
+                logger.warning("embedding service returned a non-finite vector")
+                return None
+            if isinstance(result.model_name, str) and result.model_name and result.dim == len(vector):
+                return result.model_name, vector
     except Exception as e:
         logger.debug("embed failed: %s", type(e).__name__)
     return None
@@ -108,33 +121,38 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 # ── 公共接口 ──────────────────────────────────────────────────────────────────
 
-def vectorize_note(note_id: str, title: str, content: str) -> bool:
+def vectorize_note(
+    note_id: str, title: str, content: str, *, expected_space: tuple[str, int] | None = None,
+) -> bool:
     """生成笔记向量并存储，失败时静默返回 False"""
     _init()
     text = f"{title}\n{content}".strip()
-    vec = _embed(text)
-    if vec is None:
+    embedding = _embed(text)
+    if embedding is None:
         return False
-    import datetime
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    model_name, vec = embedding
+    if expected_space is not None and (model_name, len(vec)) != expected_space:
+        return False
     try:
         with _lock, _conn() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO notes_vectors(note_id, vector_json, updated_at) VALUES(?,?,?)",
-                (note_id, json.dumps(vec), now)
+            cursor = c.execute(
+                """INSERT INTO notes_vectors (note_id, vector_json, updated_at, model_name, vector_dim)
+                   SELECT note_id, ?, updated_at, ?, ?
+                   FROM research_notes
+                   WHERE note_id = ? AND deleted = 0 AND title = ? AND COALESCE(content, '') = ?
+                   ON CONFLICT (note_id) DO UPDATE SET
+                       vector_json = excluded.vector_json, updated_at = excluded.updated_at,
+                       model_name = excluded.model_name, vector_dim = excluded.vector_dim""",
+                (json.dumps(vec), model_name, len(vec), note_id, title, content),
             )
-        return True
+            return cursor.rowcount == 1
     except Exception as e:
         logger.warning("vectorize_note failed: %s", type(e).__name__)
         return False
 
 
 def notes_semantic_search_available(query: str) -> bool:
-    """query 是否能走向量语义检索（否则 semantic_search_notes 会降级为关键词）。
-
-    与 semantic_search_notes 用同一个 _embed 判定，避免两处口径漂移；
-    不落盘、不查库，仅做一次嵌入。
-    """
+    """独立探测能否生成查询向量，不查库。"""
     return _embed(query) is not None
 
 
@@ -144,23 +162,28 @@ def semantic_search_notes(
     query: str,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """
-    语义搜索笔记。EmbeddingService 不可用时降级为关键词搜索。
+    """语义搜索笔记，向量不可用时降级为关键词搜索。"""
+    results, _ = search_notes_with_mode(session_id, user_id, query, limit)
+    return results
 
-    降级是静默的（本函数只返回结果列表，没有带原因的返回通道）；
-    调用方若需要区分，先用 notes_semantic_search_available 判一次，
-    或直接看 API 层返回的 search_mode / fallback_reason。
-    """
+
+def search_notes_with_mode(
+    session_id: str,
+    user_id: str,
+    query: str,
+    limit: int = 10,
+) -> tuple[list[dict[str, Any]], str]:
+    """返回笔记及本次请求实际使用的检索模式。"""
     _init()
+    embedding = _embed(query)
+    if embedding is not None:
+        model_name, q_vec = embedding
+        hits = _vector_search(session_id, user_id, q_vec, limit, model_name)
+        if hits:
+            return hits, "semantic"
 
-    # 尝试向量语义搜索
-    q_vec = _embed(query)
-    if q_vec is not None:
-        return _vector_search(session_id, user_id, q_vec, limit)
-
-    # 降级：关键词搜索
     from backend.services.research_notes import search_notes
-    return search_notes(session_id=session_id, user_id=user_id, query=query, limit=limit)
+    return search_notes(session_id=session_id, user_id=user_id, query=query, limit=limit), "keyword"
 
 
 def _vector_search(
@@ -168,8 +191,9 @@ def _vector_search(
     user_id: str,
     q_vec: list[float],
     limit: int,
+    model_name: str,
 ) -> list[dict[str, Any]]:
-    # 拉出所有该用户未删除的笔记向量
+    # 仅比较同模型、同维度的向量。旧索引的模型未知，等待重新向量化。
     with _lock, _conn() as c:
         rows = c.execute("""
             SELECT nv.note_id, nv.vector_json,
@@ -178,7 +202,9 @@ def _vector_search(
             FROM notes_vectors nv
             JOIN research_notes rn ON rn.note_id = nv.note_id
             WHERE rn.session_id = ? AND rn.user_id = ? AND rn.deleted = 0
-        """, (session_id, user_id)).fetchall()
+              AND nv.model_name = ? AND nv.vector_dim = ?
+              AND nv.updated_at >= rn.updated_at
+        """, (session_id, user_id, model_name, len(q_vec))).fetchall()
 
     if not rows:
         return []
@@ -217,20 +243,24 @@ def _vector_search(
 
 
 def vectorize_all_notes(session_id: str, user_id: str) -> dict[str, int]:
-    """批量向量化所有未向量化的笔记，返回统计"""
+    """补建当前模型缺失或不兼容的笔记索引。"""
     _init()
+    embedder = _get_embedder()
+    space = (embedder.model_name, embedder.dim) if embedder is not None else None
+    model_name, dim = space if space is not None else (None, None)
     with _lock, _conn() as c:
         rows = c.execute("""
             SELECT rn.note_id, rn.title, rn.content
             FROM research_notes rn
             LEFT JOIN notes_vectors nv ON nv.note_id = rn.note_id
             WHERE rn.session_id = ? AND rn.user_id = ? AND rn.deleted = 0
-              AND nv.note_id IS NULL
-        """, (session_id, user_id)).fetchall()
+              AND (nv.model_name IS NOT ? OR nv.vector_dim IS NOT ?
+                   OR nv.note_id IS NULL OR nv.updated_at < rn.updated_at)
+        """, (session_id, user_id, model_name, dim)).fetchall()
 
     ok = failed = 0
     for note_id, title, content in rows:
-        if vectorize_note(note_id, title or "", content or ""):
+        if space is not None and vectorize_note(note_id, title or "", content or "", expected_space=space):
             ok += 1
         else:
             failed += 1

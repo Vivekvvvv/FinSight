@@ -8,6 +8,7 @@ import math
 import sqlite3
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -54,9 +55,11 @@ def test_notes_embedding_uses_real_embedding_service(monkeypatch):
     service = EmbeddingService(force_backend="hash")
     monkeypatch.setattr(notes_rag, "_get_embedder", lambda: service)
 
-    vector = notes_rag._embed("AAPL revenue growth")
+    embedding = notes_rag._embed("AAPL revenue growth")
 
-    assert vector is not None
+    assert embedding is not None
+    model_name, vector = embedding
+    assert model_name == "hash"
     assert len(vector) == service.dim
     assert all(math.isfinite(value) for value in vector)
     assert any(value != 0 for value in vector)
@@ -87,6 +90,82 @@ def test_real_embedding_roundtrip_preserves_note_search_isolation(tmp_path, monk
         assert conn.execute("SELECT COUNT(*) FROM notes_vectors").fetchone()[0] == 4
 
 
+@pytest.mark.parametrize("stored_space", ["other_model", "other_dimension", "legacy"])
+def test_notes_do_not_rank_incompatible_embeddings_and_can_rebuild(tmp_path, monkeypatch, stored_space):
+    from backend.rag.embedder import EmbeddingResult
+    from backend.services import notes_rag, research_notes
+
+    db_path = tmp_path / "notes.db"
+    monkeypatch.setattr(notes_rag, "_DB_PATH", db_path)
+    monkeypatch.setattr(research_notes, "_DB_PATH", db_path)
+    monkeypatch.setattr(notes_rag, "_table_ready", False)
+    configuration = ["bge-m3", [1.0, 0.0]]
+    if stored_space == "other_dimension":
+        configuration[:] = ["hash", [1.0, 0.0, 0.0]]
+
+    embedder = SimpleNamespace(
+        encode=lambda _texts: EmbeddingResult(
+            dense=[configuration[1]], sparse=[], model_name=configuration[0], dim=len(configuration[1]),
+        ),
+    )
+    monkeypatch.setattr(notes_rag, "_get_embedder", lambda: embedder)
+    if stored_space == "legacy":
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("CREATE TABLE notes_vectors (note_id TEXT PRIMARY KEY, vector_json TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        with monkeypatch.context() as scope:
+            scope.setattr(notes_rag, "vectorize_note", lambda *_args: True)
+            note_id = research_notes.create_note("session", "user", "revenue growth")
+        with notes_rag._conn() as conn:
+            conn.execute("INSERT INTO notes_vectors VALUES (?, ?, ?)", (note_id, "[1.0, 0.0]", "2025-01-01"))
+    else:
+        note_id = research_notes.create_note("session", "user", "revenue growth")
+    configuration[:] = ["hash", [1.0, 0.0]]
+    embedder.model_name, embedder.dim = "hash", 2
+
+    hits, mode = notes_rag.search_notes_with_mode("session", "user", "revenue")
+    assert mode == "keyword"
+    assert [note["note_id"] for note in hits] == [note_id]
+    assert "similarity" not in hits[0]
+    assert notes_rag.vectorize_all_notes("session", "user") == {"vectorized": 1, "failed": 0, "total": 1}
+    hits, mode = notes_rag.search_notes_with_mode("session", "user", "revenue")
+    assert mode == "semantic"
+    assert hits[0]["note_id"] == note_id
+    assert hits[0]["similarity"] == pytest.approx(1.0)
+    assert notes_rag.vectorize_all_notes("session", "user")["total"] == 0
+
+
+def test_failed_note_reindex_hides_stale_vector_and_allows_rebuilding(tmp_path, monkeypatch):
+    from backend.rag.embedder import EmbeddingResult
+    from backend.services import notes_rag, research_notes
+
+    db = tmp_path / "notes.db"
+    monkeypatch.setattr(notes_rag, "_DB_PATH", db)
+    monkeypatch.setattr(research_notes, "_DB_PATH", db)
+    monkeypatch.setattr(notes_rag, "_table_ready", False)
+    unavailable = False
+
+    def encode(texts):
+        vectors = [] if unavailable and texts[0] == "new title" else [[1.0, 0.0]]
+        return EmbeddingResult(vectors, [], model_name="hash", dim=2)
+
+    monkeypatch.setattr(notes_rag, "_get_embedder", lambda: SimpleNamespace(
+        encode=encode, model_name="hash", dim=2,
+    ))
+    note_id = research_notes.create_note("session", "user", "old title")
+    unavailable = True
+    assert research_notes.update_note(note_id, title="new title")
+    assert notes_rag.search_notes_with_mode("session", "user", "old title") == ([], "keyword")
+    assert notes_rag.vectorize_all_notes("session", "user") == {"vectorized": 0, "failed": 1, "total": 1}
+    assert research_notes.get_note(note_id)["title"] == "new title"
+    assert notes_rag.vectorize_note(note_id, "old title", "") is False
+
+    unavailable = False
+    assert notes_rag.vectorize_all_notes("session", "user") == {"vectorized": 1, "failed": 0, "total": 1}
+    results, mode = notes_rag.search_notes_with_mode("session", "user", "new title")
+    assert mode == "semantic"
+    assert [note["note_id"] for note in results] == [note_id]
+
+
 # ── vectorize_note 测试 ────────────────────────────────────────────────────────
 
 def test_vectorize_note_returns_false_when_embedder_unavailable():
@@ -100,12 +179,16 @@ def test_vectorize_note_returns_false_when_embedder_unavailable():
 def test_vectorize_note_returns_true_when_embedder_available(tmp_path):
     """EmbeddingService 可用时应写入 SQLite 并返回 True"""
     import backend.services.notes_rag as rag_module
-    fake_vec = [0.1, 0.2, 0.3]
+    from backend.services import research_notes
+    fake_vec = ("hash", [0.1, 0.2, 0.3])
 
-    with patch.object(rag_module, "_DB_PATH", tmp_path / "test_notes.db"), \
+    db_path = tmp_path / "test_notes.db"
+    with patch.object(research_notes, "_DB_PATH", db_path), \
+         patch.object(rag_module, "_DB_PATH", db_path), \
          patch.object(rag_module, "_table_ready", False), \
          patch("backend.services.notes_rag._embed", return_value=fake_vec):
-        result = rag_module.vectorize_note("note_x", "测试标题", "测试内容")
+        note_id = research_notes.create_note("session", "user", "测试标题", "测试内容")
+        result = rag_module.vectorize_note(note_id, "测试标题", "测试内容")
 
     assert result is True
 
@@ -119,7 +202,7 @@ def test_vectorize_note_write_error_log_is_redacted(monkeypatch, caplog):
         raise RuntimeError(secret)
 
     monkeypatch.setattr(rag_module, "_init", lambda: None)
-    monkeypatch.setattr(rag_module, "_embed", lambda _text: [0.1])
+    monkeypatch.setattr(rag_module, "_embed", lambda _text: ("hash", [0.1]))
     monkeypatch.setattr(rag_module, "_conn", _fail_conn)
 
     assert rag_module.vectorize_note("note-private", "title", "content") is False
@@ -193,7 +276,7 @@ def test_search_availability_mirrors_the_same_predicate_as_search(monkeypatch):
         lambda **_kwargs: [{"note_id": "kw"}],
     )
 
-    monkeypatch.setattr(rag_module, "_embed", lambda _text: [0.5, 0.5])
+    monkeypatch.setattr(rag_module, "_embed", lambda _text: ("hash", [0.5, 0.5]))
     assert rag_module.notes_semantic_search_available("query") is True
     assert rag_module.semantic_search_notes("sid", "uid", "query") == [{"note_id": "vec"}]
 
@@ -222,7 +305,7 @@ def test_vector_search_sanitizes_corrupt_vector_and_tags(monkeypatch, caplog):
     context.__exit__.return_value = False
     monkeypatch.setattr(rag_module, "_conn", lambda: context)
 
-    result = rag_module._vector_search("sid", "uid", [1.0], 10)
+    result = rag_module._vector_search("sid", "uid", [1.0], 10, "hash")
 
     assert result[0]["similarity"] == 0.0
     assert result[0]["tags"] == []
@@ -250,7 +333,7 @@ def test_vector_search_rejects_non_finite_tags(monkeypatch, caplog):
     context.__exit__.return_value = False
     monkeypatch.setattr(rag_module, "_conn", lambda: context)
 
-    result = rag_module._vector_search("sid", "uid", [1.0], 10)
+    result = rag_module._vector_search("sid", "uid", [1.0], 10, "hash")
 
     assert result[0]["tags"] == []
     assert "invalid stored note tags" in caplog.text

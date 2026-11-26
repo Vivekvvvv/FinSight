@@ -272,11 +272,11 @@ def test_semantic_search_default_user_uses_authenticated_principal(authenticated
 
     captured = {}
 
-    def fake_semantic_search_notes(**kwargs):
+    def fake_search_notes_with_mode(**kwargs):
         captured.update(kwargs)
-        return []
+        return [], "keyword"
 
-    monkeypatch.setattr(notes_rag, "semantic_search_notes", fake_semantic_search_notes)
+    monkeypatch.setattr(notes_rag, "search_notes_with_mode", fake_search_notes_with_mode)
 
     response = authenticated_client.get(
         "/api/research-notes/semantic-search",
@@ -311,8 +311,7 @@ def test_semantic_search_discloses_semantic_mode(authenticated_client, monkeypat
     """走向量检索时 search_mode=semantic，且不能带 fallback_reason。"""
     from backend.services import notes_rag
 
-    monkeypatch.setattr(notes_rag, "notes_semantic_search_available", lambda _q: True)
-    monkeypatch.setattr(notes_rag, "semantic_search_notes", lambda **_kwargs: [{"note_id": "vec"}])
+    monkeypatch.setattr(notes_rag, "search_notes_with_mode", lambda **_kwargs: ([{"note_id": "vec"}], "semantic"))
 
     response = authenticated_client.get(
         "/api/research-notes/semantic-search",
@@ -330,8 +329,7 @@ def test_semantic_search_discloses_keyword_fallback(authenticated_client, monkey
     否则"语义搜索 0 条"会被读成"没有相关笔记"（finsight-silent-success-forbidden）。"""
     from backend.services import notes_rag
 
-    monkeypatch.setattr(notes_rag, "notes_semantic_search_available", lambda _q: False)
-    monkeypatch.setattr(notes_rag, "semantic_search_notes", lambda **_kwargs: [])
+    monkeypatch.setattr(notes_rag, "search_notes_with_mode", lambda **_kwargs: ([], "keyword"))
 
     response = authenticated_client.get(
         "/api/research-notes/semantic-search",
@@ -343,6 +341,41 @@ def test_semantic_search_discloses_keyword_fallback(authenticated_client, monkey
     assert data["results"] == []
     assert data["search_mode"] == "keyword"
     assert data["fallback_reason"] == "semantic_search_unavailable"
+
+
+@pytest.mark.parametrize("first_vector", [("hash", [1.0]), None])
+def test_semantic_search_reports_the_path_taken_using_one_embedding(
+    authenticated_client, monkeypatch, first_vector,
+):
+    from backend.services import notes_rag
+
+    embeddings = iter([first_vector, None if first_vector is not None else ("hash", [1.0])])
+    calls = []
+
+    def embed(query):
+        calls.append(query)
+        return next(embeddings)
+
+    monkeypatch.setattr(notes_rag, "_init", lambda: None)
+    monkeypatch.setattr(notes_rag, "_embed", embed)
+    monkeypatch.setattr(notes_rag, "_vector_search", lambda *_args: [{"note_id": "vec"}])
+    monkeypatch.setattr(research_notes, "search_notes", lambda **_kwargs: [{"note_id": "kw"}])
+
+    response = authenticated_client.get(
+        "/api/research-notes/semantic-search",
+        params={"session_id": "pytest_router_session", "q": "valuation"},
+    )
+
+    assert response.status_code == 200
+    expected_mode, expected_note, expected_reason = (
+        ("semantic", "vec", None) if first_vector is not None
+        else ("keyword", "kw", "semantic_search_unavailable")
+    )
+    data = response.json()
+    assert (data["search_mode"], data["results"][0]["note_id"], data["fallback_reason"]) == (
+        expected_mode, expected_note, expected_reason,
+    )
+    assert calls == ["valuation"]
 
 
 def _assert_internal_error_redacted(response, caplog, secret: str) -> None:
@@ -391,10 +424,10 @@ def test_semantic_search_internal_error_is_redacted(authenticated_client, monkey
 
     secret = "C:/private/vector.db search detail"
 
-    def fail_semantic_search_notes(*_args, **_kwargs):
+    def fail_search_notes_with_mode(*_args, **_kwargs):
         raise RuntimeError(secret)
 
-    monkeypatch.setattr(notes_rag, "semantic_search_notes", fail_semantic_search_notes)
+    monkeypatch.setattr(notes_rag, "search_notes_with_mode", fail_search_notes_with_mode)
     caplog.set_level(logging.ERROR, logger="backend.api.research_notes_router")
 
     response = authenticated_client.get(
