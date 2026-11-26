@@ -175,6 +175,7 @@ data/*.db-shm
 data/*.db-wal
 data/*.sqlite
 data/memory/*.json
+data/memory/.profiles.lock
 data/subscriptions.json
 data/user_plans.json
 data/notes/

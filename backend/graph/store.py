@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from backend.services.memory import MemoryService, _PROFILE_LOCK
+from backend.services.profile_lock import profile_storage_lock
 from backend.tools._item import iter_dict_items
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def persist_memory_snapshot(
         return False
 
     user_id = resolve_user_id(thread_id)
-    with _persist_snapshot_lock:
+    with _persist_snapshot_lock, profile_storage_lock(getattr(service, "storage_path", None)):
         try:
             profile = service.get_user_profile(user_id)
         except Exception as exc:

@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from backend.utils.strict_json import json_load_strict
 from backend.utils.quote import safe_int
+from backend.services.profile_lock import profile_storage_lock
 
 logger = logging.getLogger(__name__)
 _USER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -74,7 +75,7 @@ def reset_profiles(directory: str, files: Dict[str, Any]) -> None:
     供测试夹具使用：绕开这一路径直写目标文件，会和并发持锁的写入方争抢同一
     个句柄（Windows 上表现为 Errno 13），也会留下读到半个文件的窗口。
     """
-    with _PROFILE_LOCK:
+    with _PROFILE_LOCK, profile_storage_lock(directory):
         for user_id, payload in files.items():
             atomic_write_json(os.path.join(directory, f"{user_id}.json"), payload)
 
@@ -144,7 +145,7 @@ class MemoryService:
         """获取用户画像，不存在则创建默认"""
         normalized_user_id = self._normalize_user_id(user_id)
         file_path = self._get_file_path(normalized_user_id)
-        with _PROFILE_LOCK:
+        with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
             if os.path.exists(file_path):
                 try:
                     with open(file_path, 'r', encoding='utf-8') as f:
@@ -182,7 +183,7 @@ class MemoryService:
         profile.last_active = datetime.now().isoformat()
         tmp_path: Optional[str] = None
         try:
-            with _PROFILE_LOCK:
+            with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
                 # 原子写：mkstemp 唯一临时文件 + fsync + os.replace，
                 # 与 entitlements/config_router 等持久化模块的金标准保持一致。
                 fd, tmp_path = tempfile.mkstemp(
@@ -235,7 +236,7 @@ class MemoryService:
         clean_ticker = str(ticker or "").strip().upper()
         if not clean_ticker:
             return False
-        with _PROFILE_LOCK:
+        with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
             profile = self.get_user_profile(user_id)
             ticker_key = next(
                 (item for item in profile.watchlist if item.strip().upper() == clean_ticker),
@@ -292,7 +293,7 @@ class MemoryService:
     ) -> bool:
         """更新一个已存在的 watchlist 条目的元信息。ticker 必须已在列表中。"""
         clean_ticker = str(ticker or "").strip().upper()
-        with _PROFILE_LOCK:
+        with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
             profile = self.get_user_profile(user_id)
             if not any(item.strip().upper() == clean_ticker for item in profile.watchlist):
                 return False
@@ -313,7 +314,7 @@ class MemoryService:
     def remove_from_watchlist(self, user_id: str, ticker: str) -> bool:
         """取消关注"""
         clean_ticker = str(ticker or "").strip().upper()
-        with _PROFILE_LOCK:
+        with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
             profile = self.get_user_profile(user_id)
             # 画像接口可保存旧格式，删除时清理同一代码的所有大小写、空格与重复记录。
             remaining = [
@@ -373,7 +374,7 @@ class MemoryService:
 
     def set_preference(self, user_id: str, key: str, value: Any) -> bool:
         """设置偏好"""
-        with _PROFILE_LOCK:
+        with _PROFILE_LOCK, profile_storage_lock(self.storage_path):
             profile = self.get_user_profile(user_id)
             profile.preferences[key] = value
             return self.update_user_profile(profile)

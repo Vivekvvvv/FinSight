@@ -32,7 +32,8 @@ def test_reset_profiles_writes_atomically_and_reads_back(tmp_path):
 
     assert json.loads(target.read_text(encoding="utf-8")) == payload
     # 落盘后目录里不应留下临时文件
-    assert [p.name for p in tmp_path.iterdir()] == ["test_api_user.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".profiles.lock", "test_api_user.json"]
+    assert (tmp_path / ".profiles.lock").read_bytes() == b"\0"
     profile = MemoryService(storage_path=str(tmp_path)).get_user_profile("test_api_user")
     assert profile.user_id == "test_api_user"
 
