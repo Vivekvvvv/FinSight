@@ -168,7 +168,7 @@ def _fetch_finnhub_market_news(limit: int = 5, max_age_hours: int = 48) -> tuple
     if not finnhub_client:
         return [], False
 
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = datetime.now(UTC)
     try:
         items = finnhub_client.general_news("general")
     except Exception as exc:
@@ -182,14 +182,14 @@ def _fetch_finnhub_market_news(limit: int = 5, max_age_hours: int = 48) -> tuple
         items = []
     lines = []
     for item in iter_dict_items(items):
-        ts = item.get("datetime")
-        if not ts:
+        ts = safe_float(item.get("datetime"))
+        if ts is None or ts <= 0:
             continue
         try:
-            dt = datetime.utcfromtimestamp(ts)
-        except Exception:
+            dt = datetime.fromtimestamp(ts, tz=UTC)
+        except (OverflowError, OSError, ValueError):
             continue
-        if (now - dt) > timedelta(hours=max_age_hours):
+        if dt > now or now - dt > timedelta(hours=max_age_hours):
             continue
         # dict 条目内的非 str 毒值（headline=123/{...}）过得了 isinstance
         # 守卫，但 _format_headline_line 的 (x or "").strip() 会 AttributeError

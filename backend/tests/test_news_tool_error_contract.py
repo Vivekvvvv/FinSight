@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from backend.tools import news
 from backend.tools import news_market_providers
@@ -233,6 +233,24 @@ def test_fetch_finnhub_market_news_skips_poison_items(monkeypatch):
 
     assert ok, "含毒条目的 feed 不应整体失败"
     assert any("Markets rally" in line for line in lines)
+
+
+def test_finnhub_market_news_future_item_cannot_displace_observed_item(monkeypatch):
+    from backend.tools import news_search_tools
+
+    now = datetime.now(UTC)
+    rows = [
+        {"headline": "Markets rally tomorrow", "datetime": (now + timedelta(days=1)).timestamp()},
+        {"headline": "Stocks climb on observed economic data", "datetime": (now - timedelta(hours=1)).timestamp()},
+    ]
+    monkeypatch.setattr(news_search_tools, "finnhub_client", types.SimpleNamespace(
+        general_news=lambda _category: rows,
+    ))
+
+    lines, ok = news_search_tools._fetch_finnhub_market_news(limit=1)
+    assert ok
+    assert len(lines) == 1
+    assert "Stocks climb" in lines[0]
 
 
 def test_index_and_market_news_skip_non_dict_feed_items(monkeypatch):
