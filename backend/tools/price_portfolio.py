@@ -18,8 +18,14 @@ def _normalize_positions(positions: Any) -> List[Dict[str, Any]]:
         return parsed
 
     for item in iter_dict_items(positions):
-        ticker = str(item.get("ticker") or item.get("symbol") or "").strip().upper()
-        if not ticker:
+        if (item.get("error") or item.get("success") is False
+                or str(item.get("status") or "").strip().lower() in {"error", "failed", "unavailable"}):
+            continue
+        raw_ticker, raw_symbol = item.get("ticker"), item.get("symbol")
+        if any(value is not None and not isinstance(value, str) for value in (raw_ticker, raw_symbol)):
+            continue
+        ticker = (raw_ticker or raw_symbol or "").strip().upper()
+        if not ticker or (raw_ticker and raw_symbol and raw_ticker.strip().upper() != raw_symbol.strip().upper()):
             continue
         weight = _safe_float_value(item.get("weight"))
         quantity = _safe_float_value(item.get("quantity"))
