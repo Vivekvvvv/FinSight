@@ -310,7 +310,7 @@ def analyze_historical_drawdowns(ticker: str = "^IXIC") -> str:
     if drawdown_groups.empty:
         return f"No significant drawdowns found for {ticker}. Coverage: {coverage_text}."
 
-    troughs = drawdown_groups.loc[drawdown_groups.groupby((drawdown_groups['drawdown'] == 0).cumsum())['drawdown'].idxmin()]
+    troughs = drawdown_groups.loc[drawdown_groups.groupby((hist['drawdown'] == 0).cumsum())['drawdown'].idxmin()]
     top_3 = troughs.nsmallest(3, 'drawdown')
     if top_3.empty:
         return f"No significant drawdowns found for {ticker}. Coverage: {coverage_text}."
