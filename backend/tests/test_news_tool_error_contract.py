@@ -22,6 +22,38 @@ def test_get_news_sentiment_redacts_fetch_exception(monkeypatch):
     assert sentinel not in result
 
 
+def test_event_calendar_keeps_only_dated_macro_events_in_window(monkeypatch):
+    today = datetime.now(UTC).date()
+    release = today + timedelta(days=1)
+    titles = [
+        "CPI calendar unavailable",
+        "GDP release 2026-02-30",
+        f"PCE release {today - timedelta(days=1)}",
+        f"FOMC announcement {release}",
+        f"CPI release {today + timedelta(days=31)}",
+    ]
+    stock = types.SimpleNamespace(calendar={"Earnings Date": [release]}, earnings_dates=None)
+    monkeypatch.setattr(news_market_providers.yf, "Ticker", lambda _ticker: stock)
+    monkeypatch.setattr(news_market_providers, "search", lambda _query: "\n".join(titles))
+
+    result = news.get_event_calendar("AAPL")
+
+    assert result["error"] is None
+    assert [event["title"] for event in result["macro_events"]] == [titles[3]]
+    assert [event["date"] for event in result["earnings_events"]] == [release.isoformat()]
+
+
+def test_event_calendar_has_no_events_when_search_only_returns_error_text(monkeypatch):
+    stock = types.SimpleNamespace(calendar={}, earnings_dates=None)
+    monkeypatch.setattr(news_market_providers.yf, "Ticker", lambda _ticker: stock)
+    monkeypatch.setattr(news_market_providers, "search", lambda _query: "CPI data calendar temporarily unavailable")
+
+    result = news.get_event_calendar("AAPL")
+
+    assert result["macro_events"] == []
+    assert result["error"] == "no_calendar_events"
+
+
 def test_get_news_sentiment_skips_poison_feed_items(monkeypatch):
     """R107 回归：feed 中一条畸形记录不得毁掉整批结果。
 

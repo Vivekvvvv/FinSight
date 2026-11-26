@@ -196,12 +196,12 @@ def get_event_calendar(ticker: str, days_ahead: int = 30) -> Dict[str, Any]:
                     if md_match:
                         candidate = _to_date_candidate(md_match.group(1))
 
-                if candidate and not _within_window(candidate, today, end_date):
+                if candidate is None or not _within_window(candidate, today, end_date):
                     continue
 
                 result["macro_events"].append(
                     {
-                        "date": candidate.isoformat() if candidate else None,
+                        "date": candidate.isoformat(),
                         "title": line[:160],
                         "source": "search_macro_calendar",
                     }
@@ -210,13 +210,6 @@ def get_event_calendar(ticker: str, days_ahead: int = 30) -> Dict[str, Any]:
                     break
     except Exception as e:
         logger.info("[News] get_event_calendar macro search failed: %s", type(e).__name__)
-
-    if not result["macro_events"]:
-        result["macro_events"] = [
-            {"date": None, "title": "Monitor upcoming CPI release window", "source": "macro_watchlist"},
-            {"date": None, "title": "Monitor upcoming FOMC decision window", "source": "macro_watchlist"},
-            {"date": None, "title": "Monitor upcoming Nonfarm Payrolls release window", "source": "macro_watchlist"},
-        ]
 
     def _dedupe_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         seen = set()
