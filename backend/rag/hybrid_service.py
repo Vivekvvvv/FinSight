@@ -356,13 +356,16 @@ class _PostgresHybridStore:
                 else:
                     conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
-                # E6: Check existing table dimension and migrate if needed
+                # 维度冲突必须保留原资料，禁止在初始化时自动删表迁移。
                 existing_dim = self._check_vector_dimension(conn)
                 if existing_dim is not None and existing_dim != self._vector_dim:
-                    logger.warning(
-                        "RAG v2 vector dimension mismatch; dropping and recreating table"
+                    logger.warning("RAG v2 vector dimension mismatch; existing documents preserved")
+                    raise ValueError(
+                        "RAG v2 vector dimension mismatch: "
+                        f"existing={existing_dim}, configured={self._vector_dim}. "
+                        "Existing documents are preserved; restore the matching dimension "
+                        "or perform an explicit migration after backing up the data."
                     )
-                    conn.execute(text("DROP TABLE IF EXISTS rag_documents_v2 CASCADE"))
 
                 conn.execute(
                     text(
