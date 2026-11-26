@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,27 @@ from backend.tools._item import iter_dict_items
 logger = logging.getLogger(__name__)
 
 _MARKET_TICKER = "000300.SS"   # 沪深300作为市场基准
+
+
+class _DatedReturns(list[float]):
+    def __init__(self, values: list[float], periods: list[tuple[str, str] | None]) -> None:
+        super().__init__(values)
+        self.periods = periods
+
+
+def _aligned_returns(stock: list[float], market: list[float]) -> tuple[np.ndarray, np.ndarray] | None:
+    """按收益起止日期配对，避免缺失交易日造成数组错位。"""
+    if isinstance(stock, _DatedReturns) or isinstance(market, _DatedReturns):
+        if not isinstance(stock, _DatedReturns) or not isinstance(market, _DatedReturns):
+            return None
+        stock_by_period = {key: value for key, value in zip(stock.periods, stock) if key is not None}
+        market_by_period = {key: value for key, value in zip(market.periods, market) if key is not None}
+        common = sorted(stock_by_period.keys() & market_by_period.keys())
+        if len(common) < 30:
+            return None
+        stock = [stock_by_period[key] for key in common]
+        market = [market_by_period[key] for key in common]
+    return np.array(stock, dtype=float), np.array(market, dtype=float)
 
 
 def _market_value(position: dict[str, Any]) -> float:
@@ -55,6 +77,7 @@ def _fetch_returns(ticker: str, period: str = "1y") -> list[float] | None:
             return None
         kline: list = payload.get("kline_data") or []
         closes = []
+        dates = []
         for point in kline:
             valid = (isinstance(point, dict) and not point.get("error") and point.get("success") is not False
                      and str(point.get("status") or "").strip().lower() not in {"error", "failed", "unavailable"})
@@ -62,29 +85,35 @@ def _fetch_returns(ticker: str, period: str = "1y") -> list[float] | None:
                                       for value in (point.get("ticker"), point.get("symbol")))
             close = safe_float(point.get("close")) if valid else None
             closes.append(close if close is not None and close > 0 else None)
+            raw_date = point.get("time") if isinstance(point, dict) else None
+            try:
+                dates.append(date.fromisoformat(raw_date.strip()[:10]).isoformat() if isinstance(raw_date, str) else None)
+            except ValueError:
+                dates.append(None)
         if len(closes) < 30:
             return None
         # 导出收益率也要过有限护栏：close 只保证有限且 >0，c0 为极小有限值
         # （如 1e-320）时 c1/c0 比值溢出 inf——带 inf 的 returns 进 np.std/cov
         # 产 nan，污染 beta/sigma/总量指标直出 API（json.dumps 吐 NaN 字面量）。
-        returns = [
-            r for r in (
-                (closes[i] - closes[i - 1]) / closes[i - 1]
-                for i in range(1, len(closes))
-                if closes[i] is not None and closes[i - 1] is not None
-            )
-            if math.isfinite(r)
-        ]
+        returns, periods = [], []
+        for i in range(1, len(closes)):
+            if closes[i] is None or closes[i - 1] is None:
+                continue
+            value = (closes[i] - closes[i - 1]) / closes[i - 1]
+            if math.isfinite(value):
+                returns.append(value)
+                periods.append((dates[i - 1], dates[i]) if dates[i - 1] and dates[i]
+                               and dates[i - 1] < dates[i] else None)
         if len(returns) < 30:
             return None
-        return returns
+        return _DatedReturns(returns, periods)
     except Exception as e:
         logger.debug("_fetch_returns failed: %s", type(e).__name__)
         return None
 
 
-def _ols_beta(r_stock: np.ndarray, r_market: np.ndarray) -> tuple[float, float]:
-    """返回 (beta, idiosyncratic_vol)"""
+def _ols_beta(r_stock: np.ndarray, r_market: np.ndarray) -> tuple[float, float, bool]:
+    """返回 Beta、特质波动率和回归是否成功。"""
     n = min(len(r_stock), len(r_market))
     rs, rm = r_stock[-n:], r_market[-n:]
     var_m = float(np.var(rm, ddof=1))
@@ -92,13 +121,13 @@ def _ols_beta(r_stock: np.ndarray, r_market: np.ndarray) -> tuple[float, float]:
     # inf<1e-12 为 False 会漏进 np.cov → inf/inf → beta=nan。
     if not math.isfinite(var_m) or var_m < 1e-12:
         idio_fallback = float(np.std(rs, ddof=1))
-        return 1.0, idio_fallback if math.isfinite(idio_fallback) else 0.0
+        return 1.0, idio_fallback if math.isfinite(idio_fallback) else 0.0, False
     beta = float(np.cov(rs, rm, ddof=1)[0, 1] / var_m)
     residuals = rs - beta * rm
     idio_vol = float(np.std(residuals, ddof=1))
     if not (math.isfinite(beta) and math.isfinite(idio_vol)):
-        return 1.0, 0.0
-    return beta, idio_vol
+        return 1.0, 0.0, False
+    return beta, idio_vol, True
 
 
 def calculate_risk_attribution(
@@ -163,10 +192,9 @@ def calculate_risk_attribution(
         if market_rets and sigma_market > 0 and ticker and weight > 0:
             stock_rets = _fetch_returns(ticker, period)
             if stock_rets and len(stock_rets) >= 30:
-                rm_arr = np.array(market_rets, dtype=float)
-                rs_arr = np.array(stock_rets, dtype=float)
-                beta, idio_vol = _ols_beta(rs_arr, rm_arr)
-                beta_estimated = True
+                aligned = _aligned_returns(stock_rets, market_rets)
+                if aligned is not None:
+                    beta, idio_vol, beta_estimated = _ols_beta(*aligned)
         if not beta_estimated and weight > 0:
             beta_unavailable.append(ticker or "?")
 
@@ -217,7 +245,7 @@ def calculate_risk_attribution(
             "risk_contribution": round(float(sec_risk), 4),
         })
 
-    method = "ols" if (market_rets and sigma_market > 0) else "simplified"
+    method = "ols" if any(p["beta_estimated"] for p in pos_details) else "simplified"
     if not risk_metrics_available:
         fallback_reason: str | None = "risk_metrics_unavailable"
         note = "行情数据不足，无法估算市场/特质风险占比"

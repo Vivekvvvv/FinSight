@@ -99,7 +99,8 @@ def test_ols_beta_perfect_correlation():
     """完全正相关时 beta 应接近 1"""
     from backend.services.risk_attribution import _ols_beta
     rm = np.array([0.01, -0.02, 0.03, -0.01, 0.02] * 10, dtype=float)
-    beta, idio = _ols_beta(rm, rm)
+    beta, idio, estimated = _ols_beta(rm, rm)
+    assert estimated is True
     assert abs(beta - 1.0) < 0.01
     assert idio < 1e-9
 
@@ -109,7 +110,8 @@ def test_ols_beta_zero_market_variance():
     from backend.services.risk_attribution import _ols_beta
     rm_flat = np.zeros(50, dtype=float)
     rs = np.random.default_rng(42).normal(0, 0.01, 50)
-    beta, idio = _ols_beta(rs, rm_flat)
+    beta, idio, estimated = _ols_beta(rs, rm_flat)
+    assert estimated is False
     assert beta == 1.0
 
 
@@ -119,7 +121,8 @@ def test_ols_beta_double_return():
     rng = np.random.default_rng(0)
     rm = rng.normal(0, 0.01, 200)
     rs = 2.0 * rm
-    beta, idio = _ols_beta(rs, rm)
+    beta, idio, estimated = _ols_beta(rs, rm)
+    assert estimated is True
     assert abs(beta - 2.0) < 0.05
     assert idio < 1e-9
 
@@ -212,8 +215,9 @@ def test_ols_beta_falls_back_on_non_finite_variance():
     rm = rng.normal(0, 1e160, 100)
     rs = rng.normal(0, 1e160, 100)
 
-    beta, idio = _ols_beta(rs, rm)
+    beta, idio, estimated = _ols_beta(rs, rm)
 
+    assert estimated is False
     assert np.isfinite(beta)
     assert np.isfinite(idio)
 
