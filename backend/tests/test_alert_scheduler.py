@@ -943,6 +943,34 @@ def test_c3_news_window_and_dedup_use_utc_basis(subscription_service_tmp):
     assert "stale news" not in message
 
 
+def test_news_digest_keeps_unsent_articles_eligible(subscription_service_tmp):
+    from datetime import timedelta
+
+    from backend.services.alert_scheduler import NewsAlertScheduler
+
+    service = subscription_service_tmp
+    assert service.subscribe("user@example.com", "AAPL", alert_types=["news"])
+    now = _utcnow_naive()
+    articles = [
+        {
+            "title": f"Headline {index}",
+            "published_at": now - timedelta(minutes=minutes),
+            "related_tickers": ["AAPL"],
+        }
+        for index, minutes in enumerate([6, 5, 4, 4, 3, 2])
+    ]
+    email = FakeEmailService()
+    scheduler = NewsAlertScheduler(service, email, lambda _ticker: list(reversed(articles)))
+
+    first = scheduler.run_once()[0]["articles"]
+    assert [line.split("Headline ")[1].split()[0] for line in first] == ["3", "2", "1", "0"]
+    assert service.get_subscriptions("user@example.com")[0]["last_news_at"] == articles[3]["published_at"].isoformat()
+
+    second = scheduler.run_once()[0]["articles"]
+    assert [line.split("Headline ")[1].split()[0] for line in second] == ["5", "4"]
+    assert scheduler.run_once() == []
+
+
 def test_news_published_during_delivery_is_not_lost(subscription_service_tmp, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from backend.services.alert_scheduler import NewsAlertScheduler

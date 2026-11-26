@@ -434,8 +434,12 @@ class NewsAlertScheduler:
             if not related:
                 continue
 
-            # Keep only the latest three related articles for one digest email.
-            related = sorted(related, key=lambda x: x["published_at"], reverse=True)[:3]
+            # 先发送较早的新闻，避免去重时间越过未发送的稿件。
+            related.sort(key=lambda article: article["published_at"])
+            batch_end = related[min(2, len(related) - 1)]["published_at"]
+            # 同一发布时间的稿件必须随同一批次发送。
+            related = [article for article in related if article["published_at"] <= batch_end]
+            related.sort(key=lambda article: article["published_at"], reverse=True)
             lines = []
             for art in related:
                 ts = art["published_at"].strftime("%Y-%m-%d %H:%M UTC")
