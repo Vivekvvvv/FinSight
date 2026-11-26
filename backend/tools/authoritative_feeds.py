@@ -16,20 +16,6 @@ from .http import _http_get
 
 logger = logging.getLogger(__name__)
 
-# 每个请求独立收集"feed 层是否降级"（模块级而非 ContextVar：同步工具链，
-# 且每次调用在开头重置；不用实例状态是因为这些都是模块级函数）。
-_feed_degraded = False
-
-
-def _reset_feed_degraded() -> None:
-    global _feed_degraded
-    _feed_degraded = False
-
-
-def _note_feed_degraded() -> None:
-    global _feed_degraded
-    _feed_degraded = True
-
 _AUTHORITATIVE_DOMAINS = frozenset({
     "reuters.com",
     "bloomberg.com",
@@ -129,16 +115,14 @@ def _extract_tickers(query: str) -> list[str]:
     return extract_tickers(raw).get("tickers", [])[:2]
 
 
-def _parse_feed_items(feed_name: str, xml_text: str) -> list[dict[str, Any]]:
-    if not xml_text:
-        return []
+def _parse_feed_items(feed_name: str, xml_text: str) -> list[dict[str, Any]] | None:
     try:
         root = ET.fromstring(xml_text)
-    except Exception:
-        # 与"这个 feed 本次确实没有新文章"同形（都返回 []），必须留痕。
-        _note_feed_degraded()
+    except ET.ParseError:
         logger.warning('authoritative feed XML parse failed')
-        return []
+        return None
+    if root.tag.rsplit("}", 1)[-1] != "rss":
+        return None
 
     rows: list[dict[str, Any]] = []
     for item in root.iter("item"):
@@ -171,9 +155,6 @@ def _fetch_feed(url: str) -> str:
             return ""
         return str(getattr(resp, "text", "") or "")
     except Exception:
-        # 取数失败回退成 ""，在 search_authoritative_feeds 里等价于
-        # "这个 feed 没有内容"，四个 feed 全挂就是 articles=[] + error=None。
-        _note_feed_degraded()
         logger.warning('authoritative feed request failed')
         return ""
 
@@ -211,7 +192,13 @@ def search_authoritative_feeds(
 
     This function is best-effort and never raises.
     """
-    _reset_feed_degraded()
+    rows, _ = _collect_authoritative_feeds(query, max_results, authoritative_only)
+    return rows
+
+
+def _collect_authoritative_feeds(
+    query: str, max_results: int, authoritative_only: bool,
+) -> tuple[list[dict[str, Any]], bool]:
     tokens = _query_tokens(query)
     tickers = _extract_tickers(query)
 
@@ -228,12 +215,15 @@ def search_authoritative_feeds(
 
     collected: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
+    degraded = False
 
     for feed_name, feed_url in feed_urls:
         xml_text = _fetch_feed(feed_url)
-        if not xml_text:
+        items = _parse_feed_items(feed_name, xml_text) if xml_text else None
+        if items is None:
+            degraded = True
             continue
-        for item in _parse_feed_items(feed_name, xml_text):
+        for item in items:
             url = str(item.get("url") or "").strip()
             if not url or url in seen_urls:
                 continue
@@ -244,9 +234,9 @@ def search_authoritative_feeds(
                 continue
             collected.append(item)
             if len(collected) >= max_results:
-                return collected
+                return collected, degraded
 
-    return collected
+    return collected, degraded
 
 
 def get_authoritative_media_news(
@@ -269,22 +259,13 @@ def get_authoritative_media_news(
             "error": "query_required",
         }
     try:
-        rows = search_authoritative_feeds(
-            query_text,
-            max_results=limit,
-            authoritative_only=bool(authoritative_only),
-        )
-        # 逐 feed 的取数/解析失败不会抛到外层（那才是 error 非 None 的唯一
-        # 来源），此前会被表示成 articles=[] + error=None，即"查询没有权威
-        # 报道"这一事实结论（项目规则 2、finsight-silent-success-forbidden）。
-        # 按 agent_diagnostics 的词汇表透出 '*' 级降级原因。
-        degraded_error = "authoritative_feed_unavailable" if _feed_degraded else None
+        rows, degraded = _collect_authoritative_feeds(query_text, limit, bool(authoritative_only))
         return {
             "query": query_text,
             "source": "authoritative_feeds",
             "articles": rows,
             "count": len(rows),
-            "error": degraded_error,
+            "error": "authoritative_feed_unavailable" if degraded else None,
         }
     except Exception as exc:  # pragma: no cover - best effort
         return {

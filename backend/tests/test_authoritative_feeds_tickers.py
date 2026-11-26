@@ -9,7 +9,10 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
+import pytest
 from backend.tools import authoritative_feeds
 from backend.tools.authoritative_feeds import _extract_tickers, get_authoritative_media_news
 
@@ -75,8 +78,7 @@ def test_successful_empty_feed_stays_a_real_empty_result(monkeypatch, caplog):
 
 
 def test_degradation_flag_does_not_leak_into_the_next_call(monkeypatch):
-    """降级标记是模块级、每次调用开头重置：一次故障不能让后续
-    正常请求也被标成降级。"""
+    """一次故障不能让后续正常请求也被标成降级。"""
     def _boom(*_args, **_kwargs):
         raise RuntimeError("boom")
 
@@ -85,6 +87,43 @@ def test_degradation_flag_does_not_leak_into_the_next_call(monkeypatch):
 
     monkeypatch.setattr(authoritative_feeds, "_http_get", lambda *_a, **_k: _Resp("<rss></rss>"))
     assert get_authoritative_media_news("AAPL latest news")["error"] is None
+
+
+@pytest.mark.parametrize(("status", "body"), [(503, ""), (200, ""), (200, "<html/>")])
+def test_unusable_feed_response_marks_collection_degraded(monkeypatch, status, body):
+    response = _Resp(body)
+    response.status_code = status
+    monkeypatch.setattr(authoritative_feeds, "_http_get", lambda *_args, **_kwargs: response)
+
+    assert get_authoritative_media_news("AAPL latest news")["error"] == "authoritative_feed_unavailable"
+
+
+def test_concurrent_feed_collections_keep_failure_status_isolated(monkeypatch):
+    failing_started, healthy_started, failure_done = Event(), Event(), Event()
+    monkeypatch.setattr(authoritative_feeds, "_GLOBAL_FEEDS", ())
+
+    def fetch(url, **_kwargs):
+        if "s=AAPL" in url:
+            failing_started.set()
+            if not healthy_started.wait(timeout=5):
+                raise RuntimeError("healthy request did not start")
+            raise OSError("feed unavailable")
+        healthy_started.set()
+        if not failure_done.wait(timeout=5):
+            raise RuntimeError("failing request did not finish")
+        return _Resp("<rss/>")
+
+    monkeypatch.setattr(authoritative_feeds, "_http_get", fetch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        failing = pool.submit(get_authoritative_media_news, "AAPL latest news")
+        try:
+            assert failing_started.wait(timeout=5)
+            healthy = pool.submit(get_authoritative_media_news, "MSFT latest news")
+            assert healthy_started.wait(timeout=5)
+            assert failing.result(timeout=5)["error"] == "authoritative_feed_unavailable"
+        finally:
+            failure_done.set()
+        assert healthy.result(timeout=5)["error"] is None
 
 
 class _Resp:
