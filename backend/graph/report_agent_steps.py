@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.graph.report_grounding import _unavailable
 from backend.graph.report_text_tools import (
     _env_int,
     _safe_str,
@@ -76,6 +77,10 @@ def _agent_status_from_steps(
             if isinstance(evidence_quality, dict):
                 skipped_payload["evidence_quality"] = evidence_quality
             status[agent_name] = skipped_payload
+            continue
+
+        if _unavailable(raw) or _unavailable(output):
+            status[agent_name] = {"status": "error", "confidence": 0.0}
             continue
 
         confidence = output.get("confidence") if isinstance(output, dict) else None
@@ -226,7 +231,7 @@ def _agent_summaries_from_steps(
                 "title": title,
                 "order": order,
                 "agent_name": agent_name,
-                "status": "success",
+                "status": "error" if _unavailable(raw) or _unavailable(output) else "success",
                 "summary": summary or "（无输出）",
                 "confidence": max(0.0, min(1.0, confidence_value)),
                 "data_sources": [str(x) for x in data_sources if str(x).strip()][:8],

@@ -23,7 +23,7 @@ from backend.graph.report_text_tools import (
     _normalize_line_for_dedupe,
     _dedupe_markdown_lines,
 )
-from backend.graph.report_grounding import _compute_grounding_stats
+from backend.graph.report_grounding import _compute_grounding_stats, _unavailable
 from backend.graph.report_citations import (
     _build_citations,
     _build_filing_section_citations,
@@ -454,7 +454,7 @@ def _build_report_payload_impl(*, state: dict[str, Any], query: str, thread_id: 
             return []
         refs: list[str] = []
         for index, ev in enumerate(evidence):
-            if not isinstance(ev, dict):
+            if not isinstance(ev, dict) or _unavailable(ev):
                 continue
             url = ev.get("url")
             source_id = None

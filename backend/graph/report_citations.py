@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from backend.graph.report_grounding import _unavailable
 from backend.graph.report_text_tools import _freshness_hours, _safe_str
 
 
@@ -209,7 +210,7 @@ def _build_citations(evidence_pool: list[dict[str, Any]] | None) -> _CitationBui
         )
 
     for item in evidence_pool:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or _unavailable(item):
             continue
         if _is_suspicious_citation_item(item):
             continue
