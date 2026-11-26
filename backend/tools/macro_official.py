@@ -137,14 +137,14 @@ def _fetch_feed(url: str) -> str:
         return ""
 
 
-def _parse_rss_items(feed_key: str, source_name: str, xml_text: str) -> list[dict[str, Any]]:
-    if not xml_text:
-        return []
+def _parse_rss_items(feed_key: str, source_name: str, xml_text: str) -> list[dict[str, Any]] | None:
     try:
         root = ET.fromstring(xml_text)
-    except Exception as exc:
+    except ET.ParseError as exc:
         logger.debug("official feed XML parse failed: %s", type(exc).__name__)
-        return []
+        return None
+    if root.tag.rsplit("}", 1)[-1] not in {"rss", "feed"}:
+        return None
 
     rows: list[dict[str, Any]] = []
 
@@ -200,15 +200,25 @@ def _parse_rss_items(feed_key: str, source_name: str, xml_text: str) -> list[dic
 def search_official_macro_releases(query: str, *, max_results: int = 10) -> list[dict[str, Any]]:
     """Best-effort official macro release discovery from BLS/BEA/FED feeds."""
     limit = max(1, min(safe_int(max_results, 10) or 10, 30))
+    rows, _ = _collect_official_macro_releases(query, limit)
+    return rows
+
+
+def _collect_official_macro_releases(query: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
     tokens = _query_tokens(query)
     rows: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
+    has_valid_feed = False
 
     for feed_key, source_name, feed_url in _OFFICIAL_FEEDS[: max(1, _MAX_SOURCES)]:
         xml_text = _fetch_feed(feed_url)
         if not xml_text:
             continue
-        for item in _parse_rss_items(feed_key, source_name, xml_text):
+        items = _parse_rss_items(feed_key, source_name, xml_text)
+        if items is None:
+            continue
+        has_valid_feed = True
+        for item in items:
             url = str(item.get("url") or "").strip()
             if not url or url in seen_urls:
                 continue
@@ -219,8 +229,8 @@ def search_official_macro_releases(query: str, *, max_results: int = 10) -> list
                 continue
             rows.append(item)
             if len(rows) >= limit:
-                return rows
-    return rows
+                return rows, True
+    return rows, has_valid_feed
 
 
 def get_official_macro_releases(query: str = "", max_results: int = 10) -> dict[str, Any]:
@@ -228,7 +238,7 @@ def get_official_macro_releases(query: str = "", max_results: int = 10) -> dict[
     query_text = str(query or "").strip()
     limit = max(1, min(safe_int(max_results, 10) or 10, 30))
     try:
-        rows = search_official_macro_releases(query_text, max_results=limit)
+        rows, has_valid_feed = _collect_official_macro_releases(query_text, limit)
         sources = sorted({str(row.get("source") or "").strip() for row in rows if row.get("source")})
         return {
             "query": query_text,
@@ -236,9 +246,9 @@ def get_official_macro_releases(query: str = "", max_results: int = 10) -> dict[
             "releases": rows,
             "count": len(rows),
             "sources": sources,
-            "error": None,
+            "error": None if has_valid_feed else "macro_official_feed_unavailable",
         }
-    except Exception as exc:  # pragma: no cover - best effort
+    except Exception as exc:
         logger.info("[MacroOfficial] fetch failed: %s", type(exc).__name__)
         return {
             "query": query_text,

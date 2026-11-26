@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+from types import SimpleNamespace
+
+import pytest
+
 import backend.tools.macro_official as macro_official_mod
 
 
@@ -35,12 +39,44 @@ def test_get_official_macro_releases_fail_open_on_exception(monkeypatch):
     def _raise(*_args, **_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(macro_official_mod, "search_official_macro_releases", _raise)
+    monkeypatch.setattr(macro_official_mod, "_collect_official_macro_releases", _raise)
 
     payload = macro_official_mod.get_official_macro_releases("cpi", max_results=5)
 
     assert payload.get("count") == 0
     assert str(payload.get("error") or "").startswith("fetch_failed:")
+
+
+@pytest.mark.parametrize(("status", "body"), [
+    (503, ""), (200, ""), (200, "<rss>"), (200, "<html/>"),
+])
+def test_get_official_macro_releases_reports_total_feed_failure(monkeypatch, status, body):
+    monkeypatch.setattr(
+        macro_official_mod, "_http_get",
+        lambda *_args, **_kwargs: SimpleNamespace(status_code=status, text=body),
+    )
+
+    payload = macro_official_mod.get_official_macro_releases("cpi")
+
+    assert payload["releases"] == []
+    assert payload["error"] == "macro_official_feed_unavailable"
+    assert macro_official_mod.search_official_macro_releases("cpi") == []
+
+
+def test_get_official_macro_releases_accepts_a_valid_empty_feed(monkeypatch):
+    feeds = (
+        ("bls", "BLS", "https://www.bls.gov/bls.rss"),
+        ("fed", "FED", "https://www.federalreserve.gov/fed.rss"),
+    )
+    monkeypatch.setattr(macro_official_mod, "_OFFICIAL_FEEDS", feeds)
+    monkeypatch.setattr(macro_official_mod, "_MAX_SOURCES", 2)
+    responses = {"https://www.bls.gov/bls.rss": "", "https://www.federalreserve.gov/fed.rss": "<rss><channel/></rss>"}
+    monkeypatch.setattr(macro_official_mod, "_fetch_feed", responses.__getitem__)
+
+    payload = macro_official_mod.get_official_macro_releases("cpi")
+
+    assert payload["releases"] == []
+    assert payload["error"] is None
 
 
 def test_matches_query_short_token_phantom_in_longer_word():
