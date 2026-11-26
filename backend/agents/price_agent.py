@@ -7,7 +7,7 @@ from datetime import datetime
 from backend.agents.base_agent import BaseFinancialAgent, AgentOutput, EvidenceItem
 from backend.services.circuit_breaker import CircuitBreaker
 from backend.utils.env_config import env_float, env_int
-from backend.utils.quote import safe_float
+from backend.utils.quote import parse_quote_payload, safe_float
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ class PriceAgent(BaseFinancialAgent):
                 self._last_option_metrics = {}
 
         cached = self.cache.get(cache_key)
-        if cached:
+        if parse_quote_payload(cached, expected_ticker=ticker) is not None:
             _load_option_metrics()
             return cached
 
@@ -91,18 +91,21 @@ class PriceAgent(BaseFinancialAgent):
             if self.circuit_breaker.can_call(source):
                 try:
                     result = await self._fetch_from_source(source, ticker)
-                    if result:
+                    if parse_quote_payload(result, expected_ticker=ticker) is not None:
                         self.circuit_breaker.record_success(source)
                         self.cache.set(cache_key, result, self.CACHE_TTL)
                         _load_option_metrics()
                         return result
+                    if result is not None:
+                        last_error = "invalid_quote"
+                        self.circuit_breaker.record_failure(source)
                 except Exception as e:
                     last_error = type(e).__name__
                     self.circuit_breaker.record_failure(source)
 
         try:
             fallback_result = await self._fetch_from_source("search", ticker)
-            if fallback_result:
+            if parse_quote_payload(fallback_result, expected_ticker=ticker) is not None:
                 _load_option_metrics()
                 return fallback_result
         except Exception as exc:
