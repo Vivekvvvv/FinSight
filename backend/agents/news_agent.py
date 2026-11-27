@@ -229,7 +229,8 @@ class NewsAgent(BaseFinancialAgent):
 
         # 1) Prefer finnhub-style tool when available (aligns with stream path + tests)
         finnhub_news = getattr(self.tools, "_fetch_with_finnhub_news", None)
-        if finnhub_news and self.circuit_breaker.can_call("finnhub"):
+        call = self.circuit_breaker.acquire_call("finnhub") if finnhub_news else None
+        if call is not None:
             try:
                 finnhub_items = finnhub_news(ticker)
                 if isinstance(finnhub_items, list):
@@ -238,63 +239,69 @@ class NewsAgent(BaseFinancialAgent):
                         item.setdefault("source", "finnhub")
                         results.append(item)
                     if results:
-                        self.circuit_breaker.record_success("finnhub")
+                        call.finish(True)
             except Exception as e:
                 logger.info("[NewsAgent] _fetch_with_finnhub_news failed")
-                self.circuit_breaker.record_failure("finnhub")
+                call.finish(False)
+            finally:
+                call.finish()
 
         # 2) Fallback to get_company_news if finnhub tool not present
-        if not results and self.circuit_breaker.can_call("news_api"):
+        get_news = getattr(self.tools, "get_company_news", None) if not results else None
+        call = self.circuit_breaker.acquire_call("news_api") if get_news else None
+        if call is not None:
             try:
-                get_news = getattr(self.tools, "get_company_news", None)
-                if get_news:
-                    news_data = get_news(ticker)
-                    if isinstance(news_data, list):
-                        for item in iter_dict_items(news_data):
-                            item.setdefault("ticker", ticker)
-                            results.append(item)
-                        if results:
-                            self.circuit_breaker.record_success("news_api")
-                    elif news_data and isinstance(news_data, str) and "No " not in news_data:
-                        parsed_news = self._parse_news_text(news_data, ticker)
-                        if parsed_news:
-                            results.extend(parsed_news)
-                            self.circuit_breaker.record_success("news_api")
+                news_data = get_news(ticker)
+                if isinstance(news_data, list):
+                    for item in iter_dict_items(news_data):
+                        item.setdefault("ticker", ticker)
+                        results.append(item)
+                elif isinstance(news_data, str) and news_data and "No " not in news_data:
+                    results.extend(self._parse_news_text(news_data, ticker))
+                if results:
+                    call.finish(True)
             except Exception as e:
                 logger.info("[NewsAgent] get_company_news failed")
-                self.circuit_breaker.record_failure("news_api")
+                call.finish(False)
+            finally:
+                call.finish()
 
         # 3) Secondary fallback to tavily-style tool
-        if len(results) < 3 and self.circuit_breaker.can_call("tavily"):
+        search_news = getattr(self.tools, "_search_company_news", None) if len(results) < 3 else None
+        call = self.circuit_breaker.acquire_call("tavily") if search_news else None
+        if call is not None:
             try:
-                search_news = getattr(self.tools, "_search_company_news", None)
-                if search_news:
-                    t_results = search_news(f"{ticker} stock news")
-                    if isinstance(t_results, list):
-                        for item in iter_dict_items(t_results):
-                            item.setdefault("ticker", ticker)
-                            item.setdefault("source", "tavily")
-                            results.append(item)
-                        if t_results:
-                            self.circuit_breaker.record_success("tavily")
+                t_results = search_news(f"{ticker} stock news")
+                if isinstance(t_results, list):
+                    news_items = list(iter_dict_items(t_results))
+                    for item in news_items:
+                        item.setdefault("ticker", ticker)
+                        item.setdefault("source", "tavily")
+                        results.append(item)
+                    if news_items:
+                        call.finish(True)
             except Exception as e:
                 logger.info("[NewsAgent] _search_company_news failed")
-                self.circuit_breaker.record_failure("tavily")
+                call.finish(False)
+            finally:
+                call.finish()
 
         # 4) Legacy text search fallback
-        if len(results) < 3 and self.circuit_breaker.can_call("search"):
+        search_func = getattr(self.tools, "search", None) if len(results) < 3 else None
+        call = self.circuit_breaker.acquire_call("search") if search_func else None
+        if call is not None:
             try:
-                search_func = getattr(self.tools, "search", None)
-                if search_func:
-                    search_text = search_func(f"{ticker} stock news latest")
-                    if search_text and isinstance(search_text, str):
-                        parsed_search = self._parse_search_results(search_text, ticker)
-                        if parsed_search:
-                            results.extend(parsed_search)
-                            self.circuit_breaker.record_success("search")
+                search_text = search_func(f"{ticker} stock news latest")
+                if isinstance(search_text, str) and search_text:
+                    parsed_search = self._parse_search_results(search_text, ticker)
+                    if parsed_search:
+                        results.extend(parsed_search)
+                        call.finish(True)
             except Exception as e:
                 logger.info("[NewsAgent] search fallback failed")
-                self.circuit_breaker.record_failure("search")
+                call.finish(False)
+            finally:
+                call.finish()
 
         # Deduplicate (title-level)
         normalized_results: List[Dict[str, Any]] = []
@@ -570,29 +577,22 @@ class NewsAgent(BaseFinancialAgent):
                 "message": "正在检索 Finnhub 新闻..."
             }, ensure_ascii=False)
             
-            if self.circuit_breaker.can_call("finnhub"):
+            finnhub_news = getattr(self.tools, "_fetch_with_finnhub_news", None)
+            call = self.circuit_breaker.acquire_call("finnhub") if finnhub_news else None
+            if call is not None:
                 try:
-                    finnhub_news = getattr(self.tools, "_fetch_with_finnhub_news", None)
-                    if finnhub_news:
-                        news_items = finnhub_news(ticker)
-                        if news_items:
-                            results.extend(news_items)
-                            self.circuit_breaker.record_success("finnhub")
-                            yield json.dumps({
-                                "type": "source_done",
-                                "source": "finnhub",
-                                "count": len(news_items),
-                                "status": "success"
-                            }, ensure_ascii=False)
-                        else:
-                            yield json.dumps({
-                                "type": "source_done",
-                                "source": "finnhub",
-                                "count": 0,
-                                "status": "empty"
-                            }, ensure_ascii=False)
+                    news_items = list(iter_dict_items(finnhub_news(ticker)))
+                    results.extend(news_items)
+                    count = len(news_items)
+                    call.finish(True if count else None)
+                    yield json.dumps({
+                        "type": "source_done",
+                        "source": "finnhub",
+                        "count": count,
+                        "status": "success" if count else "empty"
+                    }, ensure_ascii=False)
                 except Exception as e:
-                    self.circuit_breaker.record_failure("finnhub")
+                    call.finish(False)
                     logger.warning("[NewsAgent] Finnhub stream fetch failed")
                     yield json.dumps({
                         "type": "source_done",
@@ -600,7 +600,9 @@ class NewsAgent(BaseFinancialAgent):
                         "status": "error",
                         "message": "source_unavailable"
                     }, ensure_ascii=False)
-            else:
+                finally:
+                    call.finish()
+            elif finnhub_news:
                 yield json.dumps({
                     "type": "source_done",
                     "source": "finnhub",
@@ -616,22 +618,23 @@ class NewsAgent(BaseFinancialAgent):
                     "message": "正在检索 Tavily 新闻..."
                 }, ensure_ascii=False)
                 
-                if self.circuit_breaker.can_call("tavily"):
+                tavily_news = getattr(self.tools, "_search_company_news", None)
+                call = self.circuit_breaker.acquire_call("tavily") if tavily_news else None
+                if call is not None:
                     try:
-                        tavily_news = getattr(self.tools, "_search_company_news", None)
-                        if tavily_news:
-                            t_results = tavily_news(f"{ticker} stock news")
-                            if t_results:
-                                results.extend(t_results)
-                                self.circuit_breaker.record_success("tavily")
-                                yield json.dumps({
-                                    "type": "source_done",
-                                    "source": "tavily",
-                                    "count": len(t_results),
-                                    "status": "success"
-                                }, ensure_ascii=False)
+                        t_results = list(iter_dict_items(tavily_news(f"{ticker} stock news")))
+                        if t_results:
+                            results.extend(t_results)
+                            count = len(t_results)
+                            call.finish(True)
+                            yield json.dumps({
+                                "type": "source_done",
+                                "source": "tavily",
+                                "count": count,
+                                "status": "success"
+                            }, ensure_ascii=False)
                     except Exception as e:
-                        self.circuit_breaker.record_failure("tavily")
+                        call.finish(False)
                         # 与 Finnhub 分支同口径：流式源失败必须留可定位的
                         # warning，否则前端只看到 status=error 帧、报告里
                         # 也没有任何"数据源不可用"痕迹（项目规则 2）。
@@ -641,14 +644,13 @@ class NewsAgent(BaseFinancialAgent):
                             "source": "tavily",
                             "status": "error"
                         }, ensure_ascii=False)
+                    finally:
+                        call.finish()
             
             # 去重并缓存
             seen_urls = set()
             unique_results = []
             for item in iter_dict_items(results):
-                # results 是 finnhub/tavily 未过滤的原始返回：非 dict 毒条目
-                # 的 .get AttributeError 会炸出 async generator，SSE 流中途
-                # 裸断、已取新闻全丢——按条跳过（同非流路径口径）。
                 url = item.get("url")
                 if url and url not in seen_urls:
                     seen_urls.add(url)

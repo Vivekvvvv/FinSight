@@ -88,20 +88,23 @@ class PriceAgent(BaseFinancialAgent):
         last_error = "unknown"
 
         for source in sources:
-            if self.circuit_breaker.can_call(source):
+            call = self.circuit_breaker.acquire_call(source)
+            if call is not None:
                 try:
                     result = await self._fetch_from_source(source, ticker)
                     if parse_quote_payload(result, expected_ticker=ticker) is not None:
-                        self.circuit_breaker.record_success(source)
+                        call.finish(True)
                         self.cache.set(cache_key, result, self.CACHE_TTL)
                         _load_option_metrics()
                         return result
                     if result is not None:
                         last_error = "invalid_quote"
-                        self.circuit_breaker.record_failure(source)
+                        call.finish(False)
                 except Exception as e:
                     last_error = type(e).__name__
-                    self.circuit_breaker.record_failure(source)
+                    call.finish(False)
+                finally:
+                    call.finish()
 
         try:
             fallback_result = await self._fetch_from_source("search", ticker)

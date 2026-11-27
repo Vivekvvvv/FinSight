@@ -1,9 +1,11 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from backend.agents.price_agent import AllSourcesFailedError, PriceAgent
+from backend.services import circuit_breaker
 
 
 @pytest.mark.asyncio
@@ -45,3 +47,40 @@ async def test_legacy_quote_text_is_still_accepted():
     text = "AAPL Current Price: $150.00 | Change: $1.00 (+0.67%)"
     tools = SimpleNamespace(_fetch_with_yfinance=lambda _ticker: text)
     assert await PriceAgent(None, cache, tools)._initial_search("AAPL price", "AAPL") == text
+
+
+@pytest.mark.asyncio
+async def test_cancelled_price_probe_releases_reservation_and_can_retry(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(circuit_breaker, "time", SimpleNamespace(monotonic=lambda: now))
+    breaker = circuit_breaker.CircuitBreaker(failure_threshold=1, recovery_timeout=10)
+    cache = MagicMock()
+    cache.get.return_value = None
+    agent = PriceAgent(None, cache, SimpleNamespace(), breaker)
+    started = asyncio.Event()
+    valid = {"ticker": "AAPL", "price": 123.0}
+
+    async def fetch(source, _ticker):
+        assert source == "yfinance"
+        if not started.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return valid
+
+    monkeypatch.setattr(agent, "_fetch_from_source", fetch)
+    breaker.record_failure("yfinance")
+    now = 110.0
+    request = asyncio.create_task(agent._initial_search("AAPL price", "AAPL"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert breaker.get_state("yfinance")["can_call"] is False
+    finally:
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    assert breaker.get_state("yfinance")["state"] == "OPEN"
+    assert breaker.get_state("yfinance")["can_call"] is False
+    now = 120.0
+    assert await agent._initial_search("AAPL price", "AAPL") == valid
+    assert breaker.get_state("yfinance")["state"] == "CLOSED"

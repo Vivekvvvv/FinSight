@@ -24,6 +24,8 @@ CLOSED = "CLOSED"
 OPEN = "OPEN"
 HALF_OPEN = "HALF_OPEN"
 
+_LEGACY_PROBE = object()
+
 
 @dataclass
 class _CircuitState:
@@ -32,6 +34,29 @@ class _CircuitState:
     last_failure_ts: float = 0.0  # 单调钟读数（进程内区间计时，非 epoch）
     opened_at_ts: float = 0.0     # 单调钟读数（进程内区间计时，非 epoch）
     half_open_successes: int = 0
+    probe: object | None = None
+
+
+class _CircuitCall:
+    def __init__(self, breaker: CircuitBreaker, source: str, state: _CircuitState) -> None:
+        self._breaker = breaker
+        self._source = source
+        self._state = state
+        self._finished = False
+
+    def finish(self, success: bool | None = None) -> None:
+        """Settle the call. An inconclusive probe restarts the cooldown."""
+        breaker = self._breaker
+        with breaker._lock:
+            if self._finished:
+                return
+            self._finished = True
+            state = breaker._states.get(self._source)
+            if state is not self._state:
+                return
+            if state.state == HALF_OPEN and state.probe is not self:
+                return
+            breaker._record_result(self._source, state, success)
 
 
 class CircuitBreaker:
@@ -69,57 +94,40 @@ class CircuitBreaker:
     # Public API
     # -----------------------------
     def can_call(self, source: str) -> bool:
-        """
-        Whether the source is allowed to be called right now.
-        Returns False when the circuit is OPEN and the cooldown has not elapsed.
-        """
+        """Reserve a call for callers using record_success/record_failure."""
         with self._lock:
-            state = self._states.get(source, _CircuitState())
-            # 熔断冷却是区间计时，必须用单调钟：time.time() 随系统时钟
-            # 跳变——前跳把 opened_at_ts 变过去式瞬间解除熔断（对已知故障
-            # 源 retry-storm），后跳则永不恢复（同 23310e7 llm_config
-            # cooldown_until 修复类）。
-            now = time.monotonic()
-
-            if state.state == OPEN:
-                # Initialize opened_at if missing (defensive)
-                if state.opened_at_ts == 0.0:
-                    state.opened_at_ts = state.last_failure_ts or now
-
-                elapsed = now - state.opened_at_ts
-                recovery_timeout = self._get_recovery_timeout(source)
-                if elapsed >= recovery_timeout:
-                    # Transition to HALF_OPEN
-                    state.state = HALF_OPEN
-                    state.half_open_successes = 0
-                    self._states[source] = state
-                    return True
+            state = self._admit(source)
+            if state is None:
                 return False
-
-            # CLOSED or HALF_OPEN: allow the call
-            self._states[source] = state
+            if state.state == HALF_OPEN:
+                state.probe = _LEGACY_PROBE
             return True
+
+    def acquire_call(self, source: str) -> _CircuitCall | None:
+        """Reserve a call whose result is tied to this circuit state."""
+        with self._lock:
+            state = self._admit(source)
+            if state is None:
+                return None
+            call = _CircuitCall(self, source, state)
+            if state.state == HALF_OPEN:
+                state.probe = call
+            return call
+
+    def _admit(self, source: str) -> _CircuitState | None:
+        state = self._states.setdefault(source, _CircuitState())
+        if not self._can_call_snapshot(state, time.monotonic(), source):
+            return None
+        if state.state == OPEN:
+            state.state = HALF_OPEN
+        return state
 
     def record_failure(self, source: str) -> None:
         """Increment failure count and open the circuit when threshold is reached."""
         with self._lock:
-            state = self._states.get(source, _CircuitState())
-            now = time.monotonic()
-
-            state.failures += 1
-            state.last_failure_ts = now
-
-            if state.state == HALF_OPEN:
-                # Probe failed, re-open immediately
-                state.state = OPEN
-                state.opened_at_ts = now
-                state.half_open_successes = 0
-            elif state.failures >= self._get_failure_threshold(source):
-                # Threshold reached, open circuit
-                state.state = OPEN
-                state.opened_at_ts = now
-
-            self._states[source] = state
+            state = self._states.setdefault(source, _CircuitState())
+            if state.state != HALF_OPEN or state.probe is _LEGACY_PROBE:
+                self._record_result(source, state, False)
 
     def record_success(self, source: str) -> None:
         """
@@ -127,21 +135,32 @@ class CircuitBreaker:
         of probe successes before fully closing.
         """
         with self._lock:
-            state = self._states.get(source, _CircuitState())
+            state = self._states.setdefault(source, _CircuitState())
+            if state.state != HALF_OPEN or state.probe is _LEGACY_PROBE:
+                self._record_result(source, state, True)
 
+    def _record_result(self, source: str, state: _CircuitState, success: bool | None) -> None:
+        if success is True:
             if state.state == HALF_OPEN:
+                state.probe = None
                 state.half_open_successes += 1
                 if state.half_open_successes >= self.half_open_success_threshold:
-                    # Fully recovered
-                    state = _CircuitState(state=CLOSED)
+                    self._states[source] = _CircuitState()
             elif state.state == CLOSED:
-                # Normal success in CLOSED state, reset failures
-                # (Optional: implementation choice to reset failures on any success)
                 state.failures = 0
                 state.last_failure_ts = 0.0
-                state.opened_at_ts = 0.0
+            return
 
-            self._states[source] = state
+        if success is None and state.state != HALF_OPEN:
+            return
+        now = time.monotonic()
+        state.failures += 1
+        if state.state != CLOSED or state.failures >= self._get_failure_threshold(source):
+            self._states[source] = _CircuitState(
+                state=OPEN, failures=state.failures, last_failure_ts=now, opened_at_ts=now,
+            )
+        else:
+            state.last_failure_ts = now
 
     def reset(self, source: Optional[str] = None) -> None:
         """Reset one source or all sources to CLOSED."""
@@ -159,7 +178,7 @@ class CircuitBreaker:
 
             cooldown_remaining = 0.0
             recovery_timeout = self._get_recovery_timeout(source)
-            if state.state == OPEN and state.opened_at_ts > 0:
+            if state.state == OPEN:
                 elapsed = now - state.opened_at_ts
                 cooldown_remaining = max(0.0, recovery_timeout - elapsed)
 
@@ -180,10 +199,8 @@ class CircuitBreaker:
     # -----------------------------
     def _can_call_snapshot(self, state: _CircuitState, now: float, source: str) -> bool:
         if state.state == OPEN:
-            if state.opened_at_ts == 0.0:
-                return False
             return (now - state.opened_at_ts) >= self._get_recovery_timeout(source)
-        return True
+        return state.probe is None
 
     def _normalize_source(self, source: str) -> str:
         return "".join(ch if ch.isalnum() else "_" for ch in source.upper())

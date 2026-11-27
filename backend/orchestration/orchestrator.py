@@ -396,21 +396,22 @@ class ToolOrchestrator:
                 if elapsed < source.cooldown_seconds:
                     continue
 
-            if self.circuit_breaker and not self.circuit_breaker.can_call(source.name):
+            breaker = self.circuit_breaker
+            call = breaker.acquire_call(source.name) if breaker else None
+            if breaker and call is None:
                 tried_sources.append(f"{source.name}(circuit_open)")
                 continue
 
-            tried_sources.append(source.name)
-            self._stats['sources'].setdefault(source.name, {'calls': 0, 'success': 0, 'fail': 0})
-            self._stats['sources'][source.name]['calls'] += 1
-
             source_start_time = time.monotonic()
-            trace_emitter.emit_data_source_query(
-                source.name, data_type, ticker=ticker,
-                success=True, fallback=(i > 0), tried_sources=list(tried_sources)
-            )
-
             try:
+                tried_sources.append(source.name)
+                self._stats['sources'].setdefault(source.name, {'calls': 0, 'success': 0, 'fail': 0})
+                self._stats['sources'][source.name]['calls'] += 1
+                trace_emitter.emit_data_source_query(
+                    source.name, data_type, ticker=ticker,
+                    success=True, fallback=(i > 0), tried_sources=list(tried_sources)
+                )
+
                 result = self._try_source(source, ticker, **kwargs)
                 source_duration_ms = int((time.monotonic() - source_start_time) * 1000)
 
@@ -426,8 +427,8 @@ class ToolOrchestrator:
                     last_error = "no data"
                     self._stats['total_failures'] += 1
                     self._stats['sources'][source.name]['fail'] += 1
-                    if self.circuit_breaker:
-                        self.circuit_breaker.record_failure(source.name)
+                    if call is not None:
+                        call.finish(False)
                     increment_failure(data_type, source.name)
                     trace_emitter.emit_data_source_query(
                         source.name, data_type, ticker=ticker,
@@ -450,8 +451,8 @@ class ToolOrchestrator:
                     source.consecutive_failures = 0
                     source.total_successes += 1
                     self._stats['sources'][source.name]['success'] += 1
-                    if self.circuit_breaker:
-                        self.circuit_breaker.record_success(source.name)
+                    if call is not None:
+                        call.finish(True)
 
                     if i > 0:
                         self._stats['fallback_used'] += 1
@@ -502,8 +503,8 @@ class ToolOrchestrator:
                     source.last_fail_monotonic = time.monotonic()
                     self._stats['total_failures'] += 1
                     self._stats['sources'][source.name]['fail'] += 1
-                    if self.circuit_breaker:
-                        self.circuit_breaker.record_failure(source.name)
+                    if call is not None:
+                        call.finish(False)
                     increment_failure(data_type, source.name)
                     trace_emitter.emit_data_source_query(
                         source.name, data_type, ticker=ticker,
@@ -519,8 +520,8 @@ class ToolOrchestrator:
                 last_error = type(e).__name__
                 self._stats['total_failures'] += 1
                 self._stats['sources'][source.name]['fail'] += 1
-                if self.circuit_breaker:
-                    self.circuit_breaker.record_failure(source.name)
+                if call is not None:
+                    call.finish(False)
                 increment_failure(data_type, source.name)
                 trace_emitter.emit_data_source_query(
                     source.name, data_type, ticker=ticker,
@@ -529,6 +530,9 @@ class ToolOrchestrator:
                 )
                 logger.info("[Orchestrator] source failed: %s", type(e).__name__)
                 continue
+            finally:
+                if call is not None:
+                    call.finish()
             
             time.sleep(0.3)
         duration = (time.monotonic() - start_time) * 1000

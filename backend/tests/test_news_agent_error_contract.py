@@ -1,10 +1,12 @@
 import json
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from backend.agents.news_agent import NewsAgent
+from backend.services import circuit_breaker
 from backend.services.circuit_breaker import CircuitBreaker
 
 
@@ -56,6 +58,52 @@ async def test_news_stream_redacts_tavily_error(caplog):
     assert secret not in str(events)
     assert secret not in caplog.text
     assert "[NewsAgent] Tavily stream fetch failed" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("source, tool_name", [
+    ("finnhub", "_fetch_with_finnhub_news"),
+    ("tavily", "_search_company_news"),
+])
+@pytest.mark.parametrize("payload", [[], ["invalid-row", None]])
+async def test_news_empty_probe_reopens_before_next_request(
+    monkeypatch, streaming, source, tool_name, payload
+):
+    now = 100.0
+    monkeypatch.setattr(circuit_breaker, "time", SimpleNamespace(monotonic=lambda: now))
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=10)
+    fetch_news = MagicMock(return_value=payload)
+    tools = SimpleNamespace(**{tool_name: fetch_news})
+    cache = MagicMock()
+    cache.get.return_value = None
+    agent = NewsAgent(None, cache, tools, breaker)
+    breaker.record_failure(source)
+    now = 110.0
+
+    if streaming:
+        stream = agent.analyze_stream("news", "AAPL")
+        try:
+            async for raw_event in stream:
+                event = json.loads(raw_event)
+                if event.get("source") == source and event["type"] == "source_done":
+                    assert event["status"] == "empty"
+                    assert event["count"] == 0
+                    break
+                if source == "tavily" and event["type"] == "search_result":
+                    assert event["count"] == 0
+                    break
+            else:
+                pytest.fail(f"Expected an empty {source} response")
+            assert breaker.get_state(source)["state"] == "OPEN"
+        finally:
+            await stream.aclose()
+    else:
+        await agent._initial_search("news", "AAPL")
+        assert breaker.get_state(source)["state"] == "OPEN"
+
+    assert breaker.get_state(source)["can_call"] is False
+    fetch_news.assert_called_once_with("AAPL" if source == "finnhub" else "AAPL stock news")
 
 
 def test_event_calendar_failure_is_not_a_measured_empty_calendar(caplog):

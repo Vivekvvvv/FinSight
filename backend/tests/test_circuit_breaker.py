@@ -7,6 +7,8 @@ Step 1.4 测试 - CircuitBreaker 单元测试
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 
 # 添加项目根目录到路径
@@ -44,6 +46,62 @@ def test_non_finite_recovery_timeout_falls_back(monkeypatch):
     monkeypatch.setenv("CB_ALPHA_RECOVERY_TIMEOUT", "Infinity")
     configured = CircuitBreaker(recovery_timeout=15)
     assert configured._get_recovery_timeout("alpha") == 15
+
+
+def test_half_open_allows_only_one_concurrent_probe_and_recovers_sequentially(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    cb = CircuitBreaker(failure_threshold=1, recovery_timeout=10, half_open_success_threshold=2)
+    cb.record_failure("alpha")
+    clock["now"] = 110.0
+    workers_ready = Barrier(4)
+
+    def acquire(_index):
+        workers_ready.wait(timeout=5)
+        return cb.can_call("alpha")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(acquire, range(4))).count(True) == 1
+    assert cb.get_state("alpha")["can_call"] is False
+    assert cb.can_call("beta") is True
+
+    cb.record_success("alpha")
+    assert cb.get_state("alpha")["half_open_successes"] == 1
+    assert cb.get_state("alpha")["can_call"] is True
+    cb.record_success("alpha")
+    assert cb.get_state("alpha")["state"] == "HALF_OPEN"
+    assert cb.can_call("alpha") is True
+    cb.record_failure("alpha")
+    assert cb.get_state("alpha")["half_open_successes"] == 0
+    assert cb.can_call("alpha") is False
+
+    clock["now"] = 120.0
+    for _ in range(2):
+        assert cb.can_call("alpha") is True
+        cb.record_success("alpha")
+    assert cb.get_state("alpha")["state"] == "CLOSED"
+
+
+def test_late_call_completion_cannot_take_over_active_probe(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    cb = CircuitBreaker(failure_threshold=1, recovery_timeout=10)
+    late_success = cb.acquire_call("alpha")
+    late_failure = cb.acquire_call("alpha")
+    first_failure = cb.acquire_call("alpha")
+    first_failure.finish(False)
+    clock["now"] = 110.0
+    probe = cb.acquire_call("alpha")
+
+    late_success.finish(True)
+    late_failure.finish(False)
+    assert cb.get_state("alpha")["state"] == "HALF_OPEN"
+    assert cb.get_state("alpha")["can_call"] is False
+
+    probe.finish(True)
+    probe.finish(False)
+    assert cb.get_state("alpha")["state"] == "CLOSED"
+    assert cb.get_state("alpha")["failures"] == 0
 
 
 def test_open_after_threshold():
