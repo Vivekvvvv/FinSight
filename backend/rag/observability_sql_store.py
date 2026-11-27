@@ -664,6 +664,10 @@ class SQLRAGObservabilityStore(_RuntimeSQL):
             content_raw = str(doc.content or '')
             if not collection or not source_id or not content_raw.strip():
                 continue
+            timestamps = doc.utc_timestamps()
+            if timestamps is None:
+                continue
+            created_at, _ = timestamps
             metadata_json = dict(doc.metadata or {})
             metadata_json.setdefault('collection', collection)
             metadata_json.setdefault('scope', str(doc.scope or 'ephemeral').strip() or 'ephemeral')
@@ -678,7 +682,7 @@ class SQLRAGObservabilityStore(_RuntimeSQL):
                 published_at=metadata_json.get('published_at') if isinstance(metadata_json.get('published_at'), datetime) else None,
                 content_raw=content_raw,
                 metadata_json=metadata_json,
-                created_at=doc.created_at,
+                created_at=created_at,
             )
             grouped[collection].append(pending_doc)
 

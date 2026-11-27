@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.rag.hybrid_service import RAGDocument
 from backend.rag.observability_models import PendingIngestBatch, QueryRunRecord, SearchRunContext
 from backend.rag.observability_store import SQLRAGObservabilityStore, _json_loads
 from backend.rag.observability_runtime import _json_dumps, _strict_json_loads
@@ -259,6 +260,26 @@ def test_browse_db_table_returns_page_payload_and_excludes_vector_columns():
     assert payload['has_more'] is True
     assert payload['items'][0]['id'] == 101
     assert payload['items'][0]['metadata']['run_id'] == 'run-1'
+
+def test_pending_ingest_records_use_normalized_document_timestamps(monkeypatch):
+    from backend.rag import observability_runtime
+
+    monkeypatch.setattr(observability_runtime, "create_engine", lambda *_args, **_kwargs: object())
+    store = SQLRAGObservabilityStore(dsn="postgresql://unused")
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    batches = store.cache_ingest_batch(
+        docs=[
+            RAGDocument("retention", "persistent", "bad-time", "bad", expires_at="bad"),
+            RAGDocument("retention", "persistent", "valid", "valid", created_at=now.replace(tzinfo=None)),
+        ],
+        ingest_stats={"indexed": 1, "skipped": 1},
+        backend_requested="postgres", backend_actual="postgres",
+    )
+
+    assert len(batches) == 1
+    assert [doc.source_id for doc in batches[0].docs] == ["valid"]
+    assert batches[0].docs[0].created_at == now
+
 
 def test_complete_search_run_uses_materialized_chunk_count_for_summary():
     store = _ProbeStore()

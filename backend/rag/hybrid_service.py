@@ -151,6 +151,25 @@ class RAGDocument:
     expires_at: Optional[datetime] = None
     created_at: datetime = field(default_factory=_utc_now)
 
+    def utc_timestamps(self) -> tuple[datetime, datetime | None] | None:
+        """Return UTC creation and expiry times. Legacy naive values denote UTC."""
+        if not isinstance(self.created_at, datetime):
+            return None
+        if self.expires_at is not None and not isinstance(self.expires_at, datetime):
+            return None
+
+        def to_utc(value: datetime) -> datetime:
+            if value.utcoffset() is None:
+                return value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc)
+
+        try:
+            created_at = to_utc(self.created_at)
+            expires_at = to_utc(self.expires_at) if self.expires_at is not None else None
+        except (ValueError, OverflowError, TypeError):
+            return None
+        return created_at, expires_at
+
 
 class _InMemoryHybridStore:
     def __init__(self, *, vector_dim: int, rrf_k: int, embedder: EmbeddingService | None = None) -> None:
@@ -175,6 +194,11 @@ class _InMemoryHybridStore:
             if not collection or not source_id or not content:
                 skipped += 1
                 continue
+            timestamps = doc.utc_timestamps()
+            if timestamps is None:
+                skipped += 1
+                continue
+            created_at, expires_at = timestamps
 
             key = (collection, source_id)
             payload = {
@@ -186,8 +210,8 @@ class _InMemoryHybridStore:
                 "url": (doc.url or "").strip() or None,
                 "source": (doc.source or "unknown").strip() or "unknown",
                 "metadata": _safe_metadata(doc.metadata),
-                "expires_at": doc.expires_at,
-                "created_at": doc.created_at,
+                "expires_at": expires_at,
+                "created_at": created_at,
             }
             pending.append((key, payload, content))
 
@@ -471,7 +495,7 @@ class _PostgresHybridStore:
             """
         )
         # Collect valid docs for batch embedding
-        pending: list[tuple[RAGDocument, str]] = []
+        pending: list[tuple[RAGDocument, str, datetime, datetime | None]] = []
         for doc in docs:
             if not isinstance(doc, RAGDocument):
                 skipped += 1
@@ -482,13 +506,17 @@ class _PostgresHybridStore:
             if not collection or not source_id or not content:
                 skipped += 1
                 continue
-            pending.append((doc, content))
+            timestamps = doc.utc_timestamps()
+            if timestamps is None:
+                skipped += 1
+                continue
+            pending.append((doc, content, *timestamps))
 
         if pending:
             contents = [p[1] for p in pending]
             embed_result = _encode_compatible(contents, self._embedder)
             with self._engine.begin() as conn:
-                for i, (doc, content) in enumerate(pending):
+                for i, (doc, content, created_at, expires_at) in enumerate(pending):
                     embedding = embed_result.dense[i]
                     conn.execute(
                         sql,
@@ -502,8 +530,8 @@ class _PostgresHybridStore:
                             "source": (doc.source or "unknown").strip() or "unknown",
                             "metadata": json.dumps(_safe_metadata(doc.metadata), ensure_ascii=False),
                             "embedding": _vector_literal(embedding),
-                            "created_at": doc.created_at,
-                            "expires_at": doc.expires_at,
+                            "created_at": created_at,
+                            "expires_at": expires_at,
                         },
                     )
                     indexed += 1

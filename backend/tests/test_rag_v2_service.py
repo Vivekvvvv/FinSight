@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import backend.rag.hybrid_service as hybrid_service
 from backend.rag.embedder import EmbeddingService
@@ -106,6 +109,69 @@ def test_hybrid_rag_memory_ttl_and_cleanup():
 
     cleaned = service.cleanup_expired()
     assert cleaned >= 1
+
+
+def test_memory_timestamp_retention_accepts_naive_utc_and_offset_datetimes(monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    offset = timezone(timedelta(hours=8))
+    naive_now = now.replace(tzinfo=None)
+    monkeypatch.setattr(hybrid_service, "_utc_now", lambda: now)
+    service = HybridRAGService.for_testing()
+    records = (
+        ("expires_now", naive_now, now),
+        ("alive", (now + timedelta(minutes=1)).astimezone(offset), naive_now),
+        ("older_filing", None, naive_now - timedelta(days=400)),
+        ("invalid_expiry", "not a datetime", now),
+        ("invalid_created_at", None, "not a datetime"),
+    )
+    stats = service.ingest_documents(
+        RAGDocument(
+            collection="test-retention", scope="persistent", source_id=source_id,
+            content="filing research", metadata={"type": "filing"},
+            expires_at=expires_at, created_at=created_at,
+        )
+        for source_id, expires_at, created_at in records
+    )
+
+    hits = service.hybrid_search("filing research", collection="test-retention")
+    by_source = {hit["source_id"]: hit for hit in hits}
+    assert set(by_source) == {"alive", "older_filing"}
+    assert by_source["alive"]["created_at"].tzinfo is timezone.utc
+    assert by_source["alive"]["expires_at"].tzinfo is timezone.utc
+    assert by_source["alive"]["expires_at"] == now + timedelta(minutes=1)
+    assert stats == {"indexed": 3, "skipped": 2}
+    assert service.count_documents() == 2
+    assert service.cleanup_expired() == 1
+    assert service.cleanup_expired() == 0
+    assert service.cleanup_stale_filings() == 1
+    assert service.count_documents() == 1
+
+
+def test_postgres_ingestion_sends_utc_timestamps_and_skips_invalid_document(monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    connection = SimpleNamespace(execute=Mock())
+    engine = SimpleNamespace(begin=lambda: nullcontext(connection))
+    monkeypatch.setattr(hybrid_service, "create_engine", lambda *_args, **_kwargs: engine)
+    monkeypatch.setattr(hybrid_service._PostgresHybridStore, "_ensure_schema", lambda _self: None)
+    service = HybridRAGService(
+        backend="postgres", vector_dim=0, rrf_k=60,
+        postgres_dsn="postgresql://unused", embedder=EmbeddingService(force_backend="hash"),
+    )
+    stats = service.ingest_documents([
+        RAGDocument("test-retention", "persistent", "invalid", "invalid", expires_at="bad"),
+        RAGDocument(
+            "test-retention", "persistent", "valid", "filing research",
+            created_at=now.replace(tzinfo=None),
+            expires_at=(now + timedelta(hours=1)).astimezone(timezone(timedelta(hours=-5))),
+        ),
+    ])
+
+    assert stats == {"indexed": 1, "skipped": 1}
+    connection.execute.assert_called_once()
+    params = connection.execute.call_args.args[1]
+    assert params["created_at"] == now
+    assert params["expires_at"] == now + timedelta(hours=1)
+    assert params["expires_at"].tzinfo is timezone.utc
 
 
 def test_hybrid_rag_memory_upsert_by_collection_and_source_id():
