@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { apiClient } from '@/api/client';
 import type { ReportCompany } from '@/api/annualReports';
 import ActionButton from '@/components/ActionButton.vue';
+import AnnualRevenueComparison from '@/components/AnnualRevenueComparison.vue';
 import DataSourceBadge from '@/components/DataSourceBadge.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import LoadingState from '@/components/LoadingState.vue';
@@ -62,6 +63,7 @@ const errorMsg = ref<string | null>(null);
 const actionMsg = ref<string | null>(null);
 const addedWatchlist = ref<Set<string>>(new Set());
 const compareBasket = ref<ScreenerItem[]>([]);
+const compareSymbols = computed(() => compareBasket.value.map(item => item.symbol));
 const importing = ref<ScreenerItem | null>(null);
 const importShares = ref('1');
 const importAvgCost = ref('');
@@ -394,9 +396,14 @@ async function addWatchlistAndNote(item: ScreenerItem): Promise<boolean> {
 }
 
 function addToCompare(item: ScreenerItem) {
-  if (compareBasket.value.some((entry) => entry.symbol === item.symbol)) return;
-  compareBasket.value = [...compareBasket.value, item].slice(-4);
+  if (compareSymbols.value.includes(item.symbol) || compareBasket.value.length >= 4) return;
+  compareBasket.value = [...compareBasket.value, item];
   actionMsg.value = `${item.symbol} 已加入对比篮子`;
+}
+
+function removeFromCompare(symbol: string) {
+  compareBasket.value = compareBasket.value.filter(item => item.symbol !== symbol);
+  actionMsg.value = `${symbol} 已移出对比篮子`;
 }
 
 async function batchAddWatchlist() {
@@ -613,13 +620,19 @@ watch(displayedItems, () => {
       aria-label="A股年报资料库"
     >
       <strong>A股年报资料库</strong>
-      <RouterLink
+      <span
         v-for="company in matchingCompanies"
         :key="company.symbol"
-        :to="`/dossier/${company.symbol}`"
+        class="filing-company"
       >
-        {{ company.name }} · {{ company.symbol.split('.')[0] }}
-      </RouterLink>
+        <RouterLink :to="`/dossier/${company.symbol}`">{{ company.name }} · {{ company.symbol.split('.')[0] }}</RouterLink>
+        <button
+          type="button"
+          :aria-label="`将${company.name}加入对比`"
+          :disabled="compareSymbols.includes(company.symbol) || compareBasket.length >= 4"
+          @click="addToCompare(company)"
+        >{{ compareSymbols.includes(company.symbol) ? '已选' : '对比' }}</button>
+      </span>
       <button
         v-if="catalogError"
         type="button"
@@ -629,6 +642,35 @@ watch(displayedItems, () => {
       </button>
       <span v-else-if="reportCompanies.length && !matchingCompanies.length">未收录匹配的公司</span>
     </nav>
+
+    <section
+      v-if="compareBasket.length"
+      class="compare-basket page-card"
+      aria-label="对比篮子"
+    >
+      <div class="basket-selection">
+        <h3>对比篮子 · {{ compareBasket.length }}/4</h3>
+        <span
+          v-for="item in compareBasket"
+          :key="item.symbol"
+          class="filing-company"
+        >
+          <RouterLink :to="`/dossier/${item.symbol}`">{{ item.name || item.symbol }}</RouterLink>
+          <button
+            type="button"
+            :aria-label="`移除${item.name || item.symbol}`"
+            @click="removeFromCompare(item.symbol)"
+          >移除</button>
+        </span>
+      </div>
+      <AnnualRevenueComparison
+        v-if="compareBasket.length >= 2"
+        :symbols="compareSymbols"
+      />
+      <p v-else>
+        再选择一家公司即可比较同一年度的营业收入。
+      </p>
+    </section>
 
     <section class="filters page-card">
       <div
@@ -865,9 +907,10 @@ watch(displayedItems, () => {
             </button>
             <button
               class="ghost"
+              :disabled="compareSymbols.includes(item.symbol) || compareBasket.length >= 4"
               @click="addToCompare(item)"
             >
-              对比
+              {{ compareSymbols.includes(item.symbol) ? '已选对比' : '对比' }}
             </button>
           </div>
         </article>
@@ -899,26 +942,6 @@ watch(displayedItems, () => {
       >
         批量创建初始笔记
       </ActionButton>
-    </section>
-
-    <section
-      v-if="compareBasket.length"
-      class="compare-basket page-card"
-    >
-      <div>
-        <p class="kicker">
-          COMPARE BASKET
-        </p>
-        <h3>对比篮子</h3>
-      </div>
-      <button
-        v-for="item in compareBasket"
-        :key="item.symbol"
-        type="button"
-        @click="goDossier(item.symbol)"
-      >
-        {{ item.symbol }}
-      </button>
     </section>
 
     <section class="market-tools page-card">
@@ -1153,7 +1176,11 @@ watch(displayedItems, () => {
   padding: 14px 16px;
 }
 
-.filing-links a { color: var(--fin-primary); }
+.filing-company, .basket-selection { display: flex; align-items: center; gap: 8px; }
+.basket-selection { flex-wrap: wrap; gap: 8px 18px; }
+.filing-company a { color: var(--fin-primary); }
+.filing-company button { font-size: 12px; padding: 4px 8px; }
+.filing-company button:disabled { opacity: .6; }
 
 .stocks-page {
   display: grid;
@@ -1226,8 +1253,7 @@ watch(displayedItems, () => {
 .market-tabs,
 .meta-line,
 .actions,
-.pager,
-.compare-basket {
+.pager {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1248,7 +1274,7 @@ watch(displayedItems, () => {
 .actions button,
 .pager button,
 .icon-btn,
-.compare-basket button {
+.filing-company button {
   border: 1px solid var(--fin-border);
   border-radius: 14px;
   padding: 11px 14px;
@@ -1313,7 +1339,9 @@ select {
 }
 
 .compare-basket {
-  align-items: center;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
   padding: 16px;
 }
 

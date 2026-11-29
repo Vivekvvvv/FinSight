@@ -1,7 +1,8 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import StringConstraints
 
 from backend.services import annual_report_library as library
 
@@ -18,6 +19,17 @@ def _symbol(value: str) -> str:
     if not symbol:
         raise HTTPException(404, "资料库尚未收录该股票")
     return symbol
+
+
+@router.get("/compare")
+def compare_revenue(
+    symbol: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]],
+                      Query(min_length=2, max_length=4)],
+):
+    symbols = [library.resolve_symbol(item) or item.upper() for item in symbol]
+    if len(set(symbols)) != len(symbols):
+        raise HTTPException(422, "请选择不同的股票")
+    return library.compare_revenue(symbols)
 
 
 @router.get("/{ticker}")

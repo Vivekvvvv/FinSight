@@ -41,10 +41,9 @@ def _archive(symbol: str) -> dict:
         return json.load(src)
 
 
-def overview(symbol: str) -> dict:
-    archive = _archive(symbol)
+def _filings(symbol: str) -> list[dict]:
     filings = []
-    for report in reversed(archive["reports"]):
+    for report in reversed(_archive(symbol)["reports"]):
         row = report["revenue"]
         current, prior = Decimal(row["current"]), Decimal(row["prior"])
         growth = (current - prior) * 100 / prior if prior else None
@@ -53,13 +52,39 @@ def overview(symbol: str) -> dict:
             "url": report["url"], "page_count": len(report["pages"]),
             "revenue": {**row, "growth_pct": round(float(growth), 2) if growth is not None else None},
         })
+    return filings
+
+
+def compare_revenue(symbols: list[str]) -> dict:
+    companies = []
+    years = set()
+    baseline_by_year = {}
+    for symbol in symbols:
+        name = catalog().get(symbol)
+        reports = _filings(symbol) if name else []
+        for report in reports:
+            year = report["year"]
+            years.add(year)
+            growth = report["revenue"]["growth_pct"]
+            if not companies:
+                baseline_by_year[year] = growth
+            baseline = baseline_by_year.get(year)
+            # 与页面展示的两位小数同比一致，差额单位为百分点。
+            report["gap_pp"] = (round(growth - baseline, 2)
+                                if growth is not None and baseline is not None else None)
+        companies.append({"symbol": symbol, "name": name, "reports": reports})
+    return {"years": sorted(years, reverse=True), "companies": companies}
+
+
+def overview(symbol: str) -> dict:
+    archive = _archive(symbol)
     closes = [Decimal(value) for _, value in archive["history"]["closes"]]
     series = []
     for index, (day, value) in enumerate(archive["history"]["closes"]):
         window = closes[max(0, index - 19):index + 1]
         average = float(sum(window) / 20) if len(window) == 20 else None
         series.append({"date": day, "close": float(value), "ma20": average})
-    return {"symbol": symbol, "name": archive["name"], "reports": filings,
+    return {"symbol": symbol, "name": archive["name"], "reports": _filings(symbol),
             "prices": series, "price_source": archive["history"]["url"]}
 
 

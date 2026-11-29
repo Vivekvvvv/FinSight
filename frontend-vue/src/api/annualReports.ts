@@ -24,6 +24,15 @@ export interface FilingOverview extends ReportCompany {
   price_source: string;
 }
 
+export interface RevenueComparison {
+  years: number[];
+  companies: {
+    symbol: string;
+    name: string | null;
+    reports: (AnnualFiling & { gap_pp: number | null })[];
+  }[];
+}
+
 export interface FilingHit {
   year: number;
   title: string;

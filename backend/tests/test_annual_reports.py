@@ -77,3 +77,35 @@ def test_unknown_symbol():
     assert resolve_symbol("../catalog") is None
     assert client.get(f"{BASE}/AAPL").status_code == 404
     assert client.get(f"{BASE}/AAPL/search", params={"q": "营业收入"}).status_code == 404
+
+
+def test_revenue_comparison_uses_first_stock_and_each_reports_comparative():
+    response = client.get(f"{BASE}/compare", params={"symbol": ["贵州茅台", "603288.SH"]})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["years"] == [2025, 2024]
+    base, peer = data["companies"]
+    assert [base["symbol"], peer["symbol"]] == ["600519.SS", "603288.SS"]
+    assert base["reports"][0]["gap_pp"] == 0
+    newest, older = peer["reports"]
+    assert newest["revenue"]["prior"] == "26904508894.01"
+    assert newest["revenue"]["restated"] and newest["revenue"]["page"] == 8
+    assert newest["url"].endswith("1225038237.PDF")
+    assert newest["gap_pp"] == 8.53 and older["gap_pp"] == -6.18
+    assert "prices" not in peer
+
+
+def test_comparison_keeps_missing_baseline_and_mixed_market_order():
+    response = client.get(f"{BASE}/compare", params={"symbol": ["AAPL", "600519"]})
+    missing, covered = response.json()["companies"]
+    assert missing == {"symbol": "AAPL", "name": None, "reports": []}
+    assert all(r["gap_pp"] is None for r in covered["reports"])
+    assert client.get(f"{BASE}/compare", params={"symbol": ["AAPL", "MSFT"]}).json()["years"] == []
+
+
+@pytest.mark.parametrize("stocks", [
+    ["600519"], ["600519", "贵州茅台"], ["AAPL", "aapl"], ["", "600519"],
+    ["600519", "603288", "600600", "600276", "600887"],
+])
+def test_invalid_comparison_selection(stocks):
+    assert client.get(f"{BASE}/compare", params={"symbol": stocks}).status_code == 422

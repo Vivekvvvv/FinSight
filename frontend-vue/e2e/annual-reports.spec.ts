@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('从股票发现检索年报并核对原表与历史均线', async ({ page, request }) => {
+test.beforeEach(async ({ page, request }) => {
   await page.addInitScript(() => {
     localStorage.setItem('finsight-access-token', 'local-e2e-token');
     localStorage.setItem('finsight-user-id', 'annual-report-reader');
@@ -25,7 +25,19 @@ test('从股票发现检索年报并核对原表与历史均线', async ({ page,
         year: 2025, published: '2026-04-17', title: '贵州茅台2025年年度报告', url: pdf, page_count: 143,
         revenue: { page: 6, current: '168838102514.79', prior: '170899152276.34', restated: false, growth_pct: -1.21 },
       };
-      if (path === '/api/annual-reports') return json([company]);
+      const peer = { symbol: '603288.SS', name: '海天味业' };
+      if (path === '/api/annual-reports') return json([company, peer]);
+      if (path.endsWith('/compare')) {
+        const revenue = { current: '28873380466.76', prior: '26904508894.01', restated: true, page: 8, growth_pct: 7.32 };
+        return json({ years: [2025, 2024], companies: [
+          { ...company, reports: [{ ...report, gap_pp: 0 }, {
+            ...report, year: 2024, revenue: { ...report.revenue, current: '170899152276.34', prior: '147693604994.14', growth_pct: 15.71 }, gap_pp: 0,
+          }] },
+          { ...peer, reports: [{ ...report, url: 'https://static.cninfo.com.cn/finalpage/2026-03-27/1225038237.PDF', revenue, gap_pp: 8.53 }, {
+            ...report, year: 2024, revenue: { current: '26900977516.70', prior: '24559312356.59', restated: false, page: 7, growth_pct: 9.53 }, gap_pp: -6.18,
+          }] },
+        ] });
+      }
       if (path.endsWith('/search')) return json({ items: url.searchParams.get('end') ? [] : [{
         ...report, page: 6, url: pdf + '#page=6', text: '营业收入 168,838,102,514.79',
       }] });
@@ -37,6 +49,9 @@ test('从股票发现检索年报并核对原表与历史均线', async ({ page,
     if (path.endsWith('/run')) return json({ success: true, market: 'US', items: [] });
     return json({ items: [], notes: [], events: [], top_issues: [], summary: {}, data: {} });
   });
+});
+
+test('从股票发现检索年报并核对原表与历史均线', async ({ page }) => {
   await page.goto('/stocks', { waitUntil: 'domcontentloaded' });
   await page.getByPlaceholder('代码、名称、行业').fill('茅台');
   await page.getByRole('link', { name: '贵州茅台 · 600519' }).click();
@@ -53,4 +68,24 @@ test('从股票发现检索年报并核对原表与历史均线', async ({ page,
   await panel.getByLabel('披露结束日期').fill('2024-12-31');
   await panel.getByRole('button', { name: '检索原文' }).click();
   await expect(panel.getByRole('status')).toHaveText('当前关键词和披露日期范围内没有结果。');
+});
+
+test('对比篮子按会计年度对齐营收、重述口径和基准差值', async ({ page }) => {
+  await page.goto('/stocks', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: '将贵州茅台加入对比' }).click();
+  const basket = page.getByRole('region', { name: '对比篮子', exact: true });
+  await expect(basket.getByText('再选择一家公司即可比较同一年度的营业收入。')).toBeVisible();
+  await page.getByRole('button', { name: '将海天味业加入对比' }).click();
+  const comparison = basket.getByRole('region', { name: '年度营业收入对比' });
+  const row = comparison.getByRole('row', { name: /海天味业/ });
+  await expect(row.getByRole('cell', { name: '8.53', exact: true })).toBeVisible();
+  await expect(row).toContainText('26,904,508,894.01');
+  await expect(row).toContainText('调整后');
+  await expect(row.getByRole('link', { name: 'PDF 第 8 页' })).toHaveAttribute('href', /1225038237\.PDF#page=8$/);
+  await comparison.getByRole('combobox', { name: '会计年度' }).selectOption('2024');
+  await expect(row.getByRole('cell', { name: '-6.18', exact: true })).toBeVisible();
+  await expect(row).not.toContainText('调整后');
+  await basket.getByRole('button', { name: '移除贵州茅台' }).click();
+  await expect(comparison).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '将贵州茅台加入对比' })).toBeEnabled();
 });

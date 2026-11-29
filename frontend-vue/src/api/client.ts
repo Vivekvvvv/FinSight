@@ -1,6 +1,6 @@
 import axios, { type AxiosError } from 'axios';
 import { API_BASE_URL } from '@/config/runtime';
-import type { FilingHit, FilingOverview, ReportCompany } from './annualReports';
+import type { FilingHit, FilingOverview, ReportCompany, RevenueComparison } from './annualReports';
 import type {
   EvidenceInfo,
   MeResponse,
@@ -230,6 +230,13 @@ export const apiClient = {
 
   async getAnnualReports(symbol: string, signal?: AbortSignal): Promise<FilingOverview> {
     const { data } = await http.get<FilingOverview>(`/api/annual-reports/${encodeURIComponent(symbol)}`, { signal });
+    return data;
+  },
+
+  async compareAnnualRevenue(symbols: string[], signal: AbortSignal): Promise<RevenueComparison> {
+    const params = new URLSearchParams();
+    for (const symbol of symbols) params.append('symbol', symbol);
+    const { data } = await http.get<RevenueComparison>('/api/annual-reports/compare', { params, signal });
     return data;
   },
 
