@@ -19,6 +19,7 @@ from backend.api.schemas import (
     ChatRequest,
 )
 from backend.api.chat_router import ChatRouterDeps, create_chat_router
+from backend.api.annual_report_router import router as annual_report_router
 from backend.tools.us_market import fetch_nasdaq_intraday, fetch_nasdaq_quote
 from backend.api.security_config import (
     PRODUCTION_REQUIRED_ENV as _PRODUCTION_REQUIRED_ENV,
@@ -742,6 +743,7 @@ rebalance_router = create_rebalance_router(
     )
 )
 
+app.include_router(annual_report_router)
 app.include_router(system_router)
 app.include_router(demo_router)
 app.include_router(auth_router)

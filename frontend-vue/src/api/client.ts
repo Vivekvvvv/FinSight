@@ -1,5 +1,6 @@
 import axios, { type AxiosError } from 'axios';
 import { API_BASE_URL } from '@/config/runtime';
+import type { FilingHit, FilingOverview, ReportCompany } from './annualReports';
 import type {
   EvidenceInfo,
   MeResponse,
@@ -221,6 +222,22 @@ function _extractEvidence(payload: Record<string, unknown>): EvidenceInfo {
 }
 
 export const apiClient = {
+  async listReportCompanies(): Promise<ReportCompany[]> {
+    const { data } = await http.get<ReportCompany[]>('/api/annual-reports');
+    if (!Array.isArray(data)) throw new Error('年报目录格式无效');
+    return data;
+  },
+
+  async getAnnualReports(symbol: string, signal?: AbortSignal): Promise<FilingOverview> {
+    const { data } = await http.get<FilingOverview>(`/api/annual-reports/${encodeURIComponent(symbol)}`, { signal });
+    return data;
+  },
+
+  async searchAnnualReports(symbol: string, params: { q: string; start?: string; end?: string; method: 'keyword' | 'hybrid' }, signal: AbortSignal) {
+    const { data } = await http.get<{ items: FilingHit[] }>(`/api/annual-reports/${encodeURIComponent(symbol)}/search`, { params, signal });
+    return data.items;
+  },
+
   async login(payload: { email: string; password: string }): Promise<{
     success: boolean;
     token: string;

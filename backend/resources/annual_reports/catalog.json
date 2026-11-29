@@ -1,0 +1,87 @@
+[
+  {
+    "symbol": "600519.SS",
+    "name": "贵州茅台",
+    "reports": [
+      {
+        "year": 2024,
+        "title": "贵州茅台2024年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2025-04-03/1222993920.PDF"
+      },
+      {
+        "year": 2025,
+        "title": "贵州茅台2025年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2026-04-17/1225114741.PDF"
+      }
+    ],
+    "price_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600519%2Cday%2C2026-07-01%2C2026-11-27%2C150%2C"
+  },
+  {
+    "symbol": "600276.SS",
+    "name": "恒瑞医药",
+    "reports": [
+      {
+        "year": 2024,
+        "title": "恒瑞医药2024年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2025-03-31/1222961962.PDF"
+      },
+      {
+        "year": 2025,
+        "title": "恒瑞医药2025年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2026-03-26/1225032585.PDF"
+      }
+    ],
+    "price_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600276%2Cday%2C2026-07-01%2C2026-11-27%2C150%2C"
+  },
+  {
+    "symbol": "600600.SS",
+    "name": "青岛啤酒",
+    "reports": [
+      {
+        "year": 2024,
+        "title": "青岛啤酒股份有限公司2024年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2025-03-31/1222962014.PDF"
+      },
+      {
+        "year": 2025,
+        "title": "青岛啤酒股份有限公司2025年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2026-03-27/1225036286.PDF"
+      }
+    ],
+    "price_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600600%2Cday%2C2026-07-01%2C2026-11-27%2C150%2C"
+  },
+  {
+    "symbol": "600887.SS",
+    "name": "伊利股份",
+    "reports": [
+      {
+        "year": 2024,
+        "title": "内蒙古伊利实业集团股份有限公司2024年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2025-04-30/1223421123.PDF"
+      },
+      {
+        "year": 2025,
+        "title": "内蒙古伊利实业集团股份有限公司2025年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2026-04-30/1225259562.PDF"
+      }
+    ],
+    "price_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600887%2Cday%2C2026-07-01%2C2026-11-27%2C150%2C"
+  },
+  {
+    "symbol": "603288.SS",
+    "name": "海天味业",
+    "reports": [
+      {
+        "year": 2024,
+        "title": "海天味业2024年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2025-04-03/1222994233.PDF"
+      },
+      {
+        "year": 2025,
+        "title": "海天味业2025年年度报告",
+        "url": "https://static.cninfo.com.cn/finalpage/2026-03-27/1225038237.PDF"
+      }
+    ],
+    "price_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh603288%2Cday%2C2026-07-01%2C2026-11-27%2C150%2C"
+  }
+]

@@ -7,6 +7,7 @@ import DataSourceBadge from '@/components/DataSourceBadge.vue';
 import WhatChangedCard from '@/components/WhatChangedCard.vue';
 import EvidenceTimeline from '@/components/EvidenceTimeline.vue';
 import KlinePanel from '@/components/KlinePanel.vue';
+import AnnualReportPanel from '@/components/AnnualReportPanel.vue';
 import LoadingState from '@/components/LoadingState.vue';
 import StatusBanner from '@/components/StatusBanner.vue';
 import type {
@@ -321,6 +322,13 @@ watch(() => route.params.symbol, () => {
       v-if="errorMsg"
       variant="warning"
       :message="errorMsg"
+    />
+
+    <AnnualReportPanel
+      v-if="/^(?:\d{6}(?:\.(?:SS|SH|SZ))?|[\u3400-\u9fff]+)$/.test(symbol)"
+      :key="symbol"
+      :symbol="symbol"
+      @resolved="router.replace({ name: 'symbol-dossier', params: { symbol: $event } })"
     />
 
     <section class="metric-grid">

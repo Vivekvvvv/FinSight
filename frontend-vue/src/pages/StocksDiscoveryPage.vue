@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { apiClient } from '@/api/client';
+import type { ReportCompany } from '@/api/annualReports';
 import ActionButton from '@/components/ActionButton.vue';
 import DataSourceBadge from '@/components/DataSourceBadge.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -26,6 +27,20 @@ const identity = useIdentityStore();
 
 const market = ref<Market>('US');
 const query = ref('');
+const reportCompanies = ref<ReportCompany[]>([]);
+const catalogError = ref(false);
+const matchingCompanies = computed(() => reportCompanies.value.filter(company =>
+  (company.symbol + company.name).toLowerCase().includes(query.value.trim().toLowerCase()),
+));
+
+async function loadReportCompanies() {
+  catalogError.value = false;
+  try {
+    reportCompanies.value = await apiClient.listReportCompanies();
+  } catch {
+    catalogError.value = true;
+  }
+}
 const limit = ref(120);
 const sortBy = ref('marketCap');
 const sortOrder = ref<'asc' | 'desc'>('desc');
@@ -553,6 +568,7 @@ async function loadMarketTool() {
 }
 
 onMounted(async () => {
+  void loadReportCompanies();
   await loadMeta();
   await run();
   const tool = String(route.query.tool || '') as MarketTool;
@@ -591,6 +607,28 @@ watch(displayedItems, () => {
         <span>当前候选</span>
       </div>
     </div>
+
+    <nav
+      class="filing-links page-card"
+      aria-label="A股年报资料库"
+    >
+      <strong>A股年报资料库</strong>
+      <RouterLink
+        v-for="company in matchingCompanies"
+        :key="company.symbol"
+        :to="`/dossier/${company.symbol}`"
+      >
+        {{ company.name }} · {{ company.symbol.split('.')[0] }}
+      </RouterLink>
+      <button
+        v-if="catalogError"
+        type="button"
+        @click="loadReportCompanies"
+      >
+        目录加载失败，重试
+      </button>
+      <span v-else-if="reportCompanies.length && !matchingCompanies.length">未收录匹配的公司</span>
+    </nav>
 
     <section class="filters page-card">
       <div
@@ -1107,6 +1145,16 @@ watch(displayedItems, () => {
 </template>
 
 <style scoped>
+.filing-links {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 14px 16px;
+}
+
+.filing-links a { color: var(--fin-primary); }
+
 .stocks-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
