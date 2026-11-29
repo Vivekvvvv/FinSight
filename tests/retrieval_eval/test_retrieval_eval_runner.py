@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
+import pytest
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -18,6 +20,28 @@ from run_retrieval_eval import (
     compute_recall_at_k,
     write_gate_summary,
 )
+from evaluate_annual_reports import evaluate as evaluate_annual_reports
+
+
+@pytest.mark.parametrize("cases,reason", [
+    ([], "至少包含一题"),
+    ([{"year": 2025, "query": "研发投入", "gold": []}], "至少需要一条证据页"),
+    ([{"year": 2025, "query": " ", "gold": []}], "缺少查询文本"),
+])
+def test_annual_report_sheet_rejects_incomplete_labels(tmp_path, cases, reason):
+    sheet = tmp_path / "questions.json"
+    sheet.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8-sig")
+    with pytest.raises(ValueError, match=reason):
+        evaluate_annual_reports(sheet, cross_company=True)
+
+
+def test_external_pdf_anchor_accepts_whitespace_and_bom(tmp_path):
+    sheet = tmp_path / "questions.json"
+    sheet.write_text(json.dumps([{
+        "year": 2025, "query": "2025年主要会计数据中的营业收入", "symbol": "600519.SS",
+        "page": 6, "anchor": "营业收入 168,838,102,514.79",
+    }], ensure_ascii=False), encoding="utf-8-sig")
+    assert evaluate_annual_reports(sheet)["keyword"]["hits"] == 1
 
 
 def test_compute_recall_at_k_basic() -> None:

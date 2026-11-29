@@ -109,3 +109,37 @@ def test_comparison_keeps_missing_baseline_and_mixed_market_order():
 ])
 def test_invalid_comparison_selection(stocks):
     assert client.get(f"{BASE}/compare", params={"symbol": stocks}).status_code == 422
+
+
+def test_library_search_scores_one_filtered_corpus(monkeypatch):
+    from backend.services import annual_report_library as library
+
+    searches = []
+    real_rank = library._rank
+    def record_rank(passages, terms, keyword_only):
+        searches.append({(p.hit["symbol"], p.hit["year"]) for p in passages})
+        return real_rank(passages, terms, keyword_only)
+    monkeypatch.setattr(library, "_rank", record_rank)
+    response = client.get(f"{BASE}/search", params={"q": "2025年研发投入", "year": 2025})
+    assert response.status_code == 200
+    hits = response.json()["items"]
+    assert searches == [{(s, 2025) for s in library.catalog()}]
+    assert len({h["url"] for h in hits}) == len(hits) == 5
+    assert len({h["symbol"] for h in hits}) >= 2
+    for hit in hits:
+        assert hit["name"] == library.catalog()[hit["symbol"]]
+        assert hit["year"] == 2025 and hit["url"].endswith(f"#page={hit['page']}")
+        assert hit["text"] and hit["published"]
+
+
+def test_library_search_company_alias_and_conflicting_year():
+    endpoint = f"{BASE}/search"
+    params = {"q": "主要会计数据中的营业收入", "symbol": "贵州茅台", "year": 2025}
+    hits = client.get(endpoint, params=params).json()["items"]
+    single = client.get(f"{BASE}/600519/search", params={"q": "2025年" + params["q"]}).json()["items"]
+    assert [h["url"] for h in hits] == [h["url"] for h in single]
+    assert client.get(endpoint, params={**params, "q": "2024年研发投入"}).json() == {"items": []}
+    assert client.get(endpoint, params={**params, "q": "unfindablezqx"}).json() == {"items": []}
+    assert client.get(endpoint, params={**params, "symbol": "AAPL"}).status_code == 404
+    assert client.get(endpoint, params={**params, "q": " "}).status_code == 422
+    assert client.get(endpoint, params={**params, "year": "无效"}).status_code == 422

@@ -8,7 +8,7 @@ import { toFriendlyError } from '@/utils/error';
 
 const props = defineProps<{ symbols: string[] }>();
 const result = ref<RevenueComparison | null>(null);
-const year = ref<number>();
+const year = defineModel<number>('year');
 const error = ref('');
 const retry = ref(0);
 const rows = computed(() => result.value?.companies.map(company => ({

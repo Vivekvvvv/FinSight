@@ -1,0 +1,72 @@
+[
+  {"query":"研发投入","year":2024,"gold":[
+    {"symbol":"600519.SS","page":11,"anchor":"695,376,735.81"},
+    {"symbol":"600276.SS","page":56,"anchor":"8,227,838,456.69"},
+    {"symbol":"600600.SS","page":13,"anchor":"102,767"},
+    {"symbol":"600887.SS","page":22,"anchor":"869,976,531.80"},
+    {"symbol":"603288.SS","page":20,"anchor":"839,532,121.05"}
+  ]},
+  {"query":"研发投入","year":2025,"gold":[
+    {"symbol":"600519.SS","page":12,"anchor":"803,132,232.31"},
+    {"symbol":"600276.SS","page":61,"anchor":"8,723,852,446.23"},
+    {"symbol":"600600.SS","page":14,"anchor":"121,846"},
+    {"symbol":"600887.SS","page":25,"anchor":"915,007,208.81"},
+    {"symbol":"603288.SS","page":34,"anchor":"914,986,298.30"}
+  ]},
+  {"query":"研发人员数量","year":2024,"gold":[
+    {"symbol":"600519.SS","page":11,"anchor":"公司研发人员的数量801"},
+    {"symbol":"600276.SS","page":56,"anchor":"公司研发人员的数量5,598"},
+    {"symbol":"600600.SS","page":13,"anchor":"公司研发人员的数量896"},
+    {"symbol":"600887.SS","page":23,"anchor":"公司研发人员的数量606"},
+    {"symbol":"603288.SS","page":20,"anchor":"公司研发人员的数量704"}
+  ]},
+  {"query":"研发人员数量","year":2025,"gold":[
+    {"symbol":"600519.SS","page":12,"anchor":"公司研发人员的数量806"},
+    {"symbol":"600276.SS","page":61,"anchor":"公司研发人员的数量5,684"},
+    {"symbol":"600600.SS","page":14,"anchor":"公司研发人员的数量978"},
+    {"symbol":"600887.SS","page":25,"anchor":"公司研发人员的数量643"},
+    {"symbol":"603288.SS","page":34,"anchor":"公司研发人员的数量733"}
+  ]},
+  {"query":"主要会计数据 营业收入","year":2024,"gold":[
+    {"symbol":"600519.SS","page":5,"anchor":"170,899,152,276.34"},
+    {"symbol":"600276.SS","page":6,"anchor":"27,984,605,342.06"},
+    {"symbol":"600600.SS","page":5,"anchor":"32,137,830,111"},
+    {"symbol":"600887.SS","page":7,"anchor":"115,393,310,976.69"},
+    {"symbol":"603288.SS","page":7,"anchor":"26,900,977,516.70"}
+  ]},
+  {"query":"主要会计数据 营业收入","year":2025,"gold":[
+    {"symbol":"600519.SS","page":6,"anchor":"168,838,102,514.79"},
+    {"symbol":"600276.SS","page":6,"anchor":"31,629,416,193.83"},
+    {"symbol":"600600.SS","page":5,"anchor":"32,473,493,664"},
+    {"symbol":"600887.SS","page":7,"anchor":"115,636,231,250.05"},
+    {"symbol":"603288.SS","page":8,"anchor":"28,873,380,466.76"}
+  ]},
+  {"query":"主要财务指标 基本每股收益","year":2024,"gold":[
+    {"symbol":"600519.SS","page":5,"anchor":"基本每股收益（元／股）68.64"},
+    {"symbol":"600276.SS","page":7,"anchor":"基本每股收益（元／股）1.00"},
+    {"symbol":"600600.SS","page":6,"anchor":"基本每股收益（元／股）3.191"},
+    {"symbol":"600887.SS","page":7,"anchor":"基本每股收益（元／股）1.33"},
+    {"symbol":"603288.SS","page":7,"anchor":"基本每股收益（元／股）1.14"}
+  ]},
+  {"query":"主要财务指标 基本每股收益","year":2025,"gold":[
+    {"symbol":"600519.SS","page":6,"anchor":"基本每股收益（元／股）65.66"},
+    {"symbol":"600276.SS","page":6,"anchor":"基本每股收益（元／股）1.19"},
+    {"symbol":"600600.SS","page":6,"anchor":"基本每股收益（元／股）3.363"},
+    {"symbol":"600887.SS","page":7,"anchor":"基本每股收益（元／股）1.83"},
+    {"symbol":"603288.SS","page":9,"anchor":"基本每股收益（元／股）1.23"}
+  ]},
+  {"query":"董事会秘书 证券事务代表 联系地址","year":2024,"gold":[
+    {"symbol":"600519.SS","page":4,"anchor":"姓名蒋焰蔡聪应"},
+    {"symbol":"600276.SS","page":5,"anchor":"姓名刘笑含田飞"},
+    {"symbol":"600600.SS","page":4,"anchor":"姓名张瑞祥孙晓航"},
+    {"symbol":"600887.SS","page":6,"anchor":"姓名邱向敏赖春玲"},
+    {"symbol":"603288.SS","page":6,"anchor":"姓名柯莹吴伟明"}
+  ]},
+  {"query":"董事会秘书 证券事务代表 联系地址","year":2025,"gold":[
+    {"symbol":"600519.SS","page":5,"anchor":"姓名余思明"},
+    {"symbol":"600276.SS","page":5,"anchor":"姓名刘笑含田飞"},
+    {"symbol":"600600.SS","page":4,"anchor":"姓名侯秋燕孙晓航"},
+    {"symbol":"600887.SS","page":6,"anchor":"姓名邱向敏赖春玲"},
+    {"symbol":"603288.SS","page":7,"anchor":"姓名柯莹吴伟明"}
+  ]}
+]

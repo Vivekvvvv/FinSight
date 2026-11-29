@@ -26,7 +26,18 @@ test.beforeEach(async ({ page, request }) => {
         revenue: { page: 6, current: '168838102514.79', prior: '170899152276.34', restated: false, growth_pct: -1.21 },
       };
       const peer = { symbol: '603288.SS', name: '海天味业' };
-      if (path === '/api/annual-reports') return json([company, peer]);
+      if (path === '/api/annual-reports') return json([company, peer].map(c => ({ ...c, years: [2025, 2024] })));
+      if (path === '/api/annual-reports/search') {
+        const hits = [
+          { ...company, year: 2025, page: 12, published: report.published, url: pdf + '#page=12', text: '研发投入合计 803,132,232.31' },
+          { ...peer, year: 2025, page: 34, published: '2026-03-27', url: 'https://static.cninfo.com.cn/finalpage/2026-03-27/1225038237.PDF#page=34', text: '研发投入合计 914,986,298.30' },
+          { ...company, year: 2024, page: 11, published: '2025-04-03', url: 'https://static.cninfo.com.cn/finalpage/2025-04-03/1222993920.PDF#page=11', text: '研发投入合计 695,376,735.81' },
+          { ...peer, year: 2024, page: 20, published: '2025-04-03', url: 'https://static.cninfo.com.cn/finalpage/2025-04-03/1222994233.PDF#page=20', text: '研发投入合计 839,532,121.05' },
+        ];
+        const symbol = url.searchParams.get('symbol');
+        const year = url.searchParams.get('year');
+        return json({ items: hits.filter(h => (!symbol || h.symbol === symbol) && (!year || h.year === Number(year))) });
+      }
       if (path.endsWith('/compare')) {
         const revenue = { current: '28873380466.76', prior: '26904508894.01', restated: true, page: 8, growth_pct: 7.32 };
         return json({ years: [2025, 2024], companies: [
@@ -88,4 +99,24 @@ test('对比篮子按会计年度对齐营收、重述口径和基准差值', as
   await basket.getByRole('button', { name: '移除贵州茅台' }).click();
   await expect(comparison).toHaveCount(0);
   await expect(page.getByRole('button', { name: '将贵州茅台加入对比' })).toBeEnabled();
+});
+
+test('从跨公司研发证据页筛选公司并加入营收对比', async ({ page }) => {
+  await page.goto('/stocks', { waitUntil: 'domcontentloaded' });
+  const search = page.getByRole('region', { name: '跨公司年报检索' });
+  await search.getByRole('textbox', { name: '年报关键词' }).fill('研发投入合计');
+  await search.getByRole('combobox', { name: '会计年度' }).selectOption('2024');
+  await search.getByRole('button', { name: '检索年报' }).click();
+  const hit = search.getByRole('link', { name: '贵州茅台 · 2024 年报 · PDF 第 11 页' });
+  await expect(hit).toHaveAttribute('href', /1222993920\.PDF#page=11$/);
+  await search.getByRole('button', { name: '将贵州茅台加入营收对比' }).first().click();
+  await search.getByRole('combobox', { name: '公司', exact: true }).selectOption('603288.SS');
+  await expect(hit).toHaveCount(0);
+  await search.getByRole('button', { name: '检索年报' }).click();
+  await expect(search.getByRole('link', { name: '海天味业 · 2024 年报 · PDF 第 20 页' })).toBeVisible();
+  await expect(hit).toHaveCount(0);
+  await search.getByRole('button', { name: '将海天味业加入营收对比' }).first().click();
+  const comparison = page.getByRole('region', { name: '年度营业收入对比' });
+  await expect(comparison.getByRole('combobox')).toHaveValue('2024');
+  await expect(comparison.getByRole('row', { name: /海天味业/ }).getByRole('cell', { name: '-6.18', exact: true })).toBeVisible();
 });

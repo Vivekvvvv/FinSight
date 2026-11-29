@@ -1,6 +1,6 @@
 import axios, { type AxiosError } from 'axios';
 import { API_BASE_URL } from '@/config/runtime';
-import type { FilingHit, FilingOverview, ReportCompany, RevenueComparison } from './annualReports';
+import type { FilingHit, FilingOverview, ReportCatalogEntry, ReportCompany, RevenueComparison } from './annualReports';
 import type {
   EvidenceInfo,
   MeResponse,
@@ -222,10 +222,15 @@ function _extractEvidence(payload: Record<string, unknown>): EvidenceInfo {
 }
 
 export const apiClient = {
-  async listReportCompanies(): Promise<ReportCompany[]> {
-    const { data } = await http.get<ReportCompany[]>('/api/annual-reports');
+  async listReportCompanies(): Promise<ReportCatalogEntry[]> {
+    const { data } = await http.get<ReportCatalogEntry[]>('/api/annual-reports');
     if (!Array.isArray(data)) throw new Error('年报目录格式无效');
     return data;
+  },
+
+  async searchReportLibrary(params: { q: string; symbol?: string; year?: number }, signal: AbortSignal) {
+    const { data } = await http.get<{ items: (FilingHit & ReportCompany)[] }>('/api/annual-reports/search', { params, signal });
+    return data.items;
   },
 
   async getAnnualReports(symbol: string, signal?: AbortSignal): Promise<FilingOverview> {

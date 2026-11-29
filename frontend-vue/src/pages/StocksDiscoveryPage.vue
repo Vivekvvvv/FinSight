@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { apiClient } from '@/api/client';
-import type { ReportCompany } from '@/api/annualReports';
+import type { ReportCatalogEntry } from '@/api/annualReports';
 import ActionButton from '@/components/ActionButton.vue';
 import AnnualRevenueComparison from '@/components/AnnualRevenueComparison.vue';
+import AnnualReportSearch from '@/components/AnnualReportSearch.vue';
 import DataSourceBadge from '@/components/DataSourceBadge.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import LoadingState from '@/components/LoadingState.vue';
@@ -28,7 +29,7 @@ const identity = useIdentityStore();
 
 const market = ref<Market>('US');
 const query = ref('');
-const reportCompanies = ref<ReportCompany[]>([]);
+const reportCompanies = ref<ReportCatalogEntry[]>([]);
 const catalogError = ref(false);
 const matchingCompanies = computed(() => reportCompanies.value.filter(company =>
   (company.symbol + company.name).toLowerCase().includes(query.value.trim().toLowerCase()),
@@ -63,6 +64,7 @@ const errorMsg = ref<string | null>(null);
 const actionMsg = ref<string | null>(null);
 const addedWatchlist = ref<Set<string>>(new Set());
 const compareBasket = ref<ScreenerItem[]>([]);
+const comparisonYear = ref<number>();
 const compareSymbols = computed(() => compareBasket.value.map(item => item.symbol));
 const importing = ref<ScreenerItem | null>(null);
 const importShares = ref('1');
@@ -395,14 +397,16 @@ async function addWatchlistAndNote(item: ScreenerItem): Promise<boolean> {
   }
 }
 
-function addToCompare(item: ScreenerItem) {
+function addToCompare(item: ScreenerItem, reportYear?: number) {
   if (compareSymbols.value.includes(item.symbol) || compareBasket.value.length >= 4) return;
+  if (reportYear !== undefined) comparisonYear.value = reportYear;
   compareBasket.value = [...compareBasket.value, item];
   actionMsg.value = `${item.symbol} 已加入对比篮子`;
 }
 
 function removeFromCompare(symbol: string) {
   compareBasket.value = compareBasket.value.filter(item => item.symbol !== symbol);
+  if (!compareBasket.value.length) comparisonYear.value = undefined;
   actionMsg.value = `${symbol} 已移出对比篮子`;
 }
 
@@ -643,6 +647,13 @@ watch(displayedItems, () => {
       <span v-else-if="reportCompanies.length && !matchingCompanies.length">未收录匹配的公司</span>
     </nav>
 
+    <AnnualReportSearch
+      v-if="reportCompanies.length"
+      :companies="reportCompanies"
+      :selected="compareSymbols"
+      @compare="addToCompare"
+    />
+
     <section
       v-if="compareBasket.length"
       class="compare-basket page-card"
@@ -665,6 +676,7 @@ watch(displayedItems, () => {
       </div>
       <AnnualRevenueComparison
         v-if="compareBasket.length >= 2"
+        v-model:year="comparisonYear"
         :symbols="compareSymbols"
       />
       <p v-else>

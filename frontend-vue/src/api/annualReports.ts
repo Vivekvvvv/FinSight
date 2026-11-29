@@ -3,6 +3,10 @@ export interface ReportCompany {
   name: string;
 }
 
+export interface ReportCatalogEntry extends ReportCompany {
+  years: number[];
+}
+
 export interface AnnualFiling {
   year: number;
   title: string;

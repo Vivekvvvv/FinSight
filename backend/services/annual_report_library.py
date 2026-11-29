@@ -19,9 +19,15 @@ _ROOT = Path(__file__).resolve().parents[1] / "resources" / "annual_reports"
 
 
 @lru_cache(maxsize=1)
-def catalog() -> dict[str, str]:
+def catalog_entries() -> list[dict]:
     records = json.loads((_ROOT / "catalog.json").read_text(encoding="utf-8"))
-    return {item["symbol"]: item["name"] for item in records}
+    return [{"symbol": item["symbol"], "name": item["name"],
+             "years": sorted({r["year"] for r in item["reports"]}, reverse=True)} for item in records]
+
+
+@lru_cache(maxsize=1)
+def catalog() -> dict[str, str]:
+    return {item["symbol"]: item["name"] for item in catalog_entries()}
 
 
 def resolve_symbol(value: str) -> str | None:
@@ -138,7 +144,8 @@ def _report_index(symbol: str, year: int) -> list[_Passage]:
                 continue
             tokens = terms.split()
             vector, _ = _encoder().encode_single(terms)
-            hit = {"year": year, "published": report["published"], "title": report["title"],
+            hit = {"symbol": symbol, "name": catalog()[symbol],
+                   "year": year, "published": report["published"], "title": report["title"],
                    "page": page, "url": f"{report['url']}#page={page}", "text": chunk}
             passages.append(_Passage(hit, Counter(tokens), len(tokens), vector))
     return passages
@@ -171,20 +178,26 @@ def _rank(passages: list[_Passage], terms: str, keyword_only: bool) -> list[int]
     return sorted(ranked, key=fused.__getitem__, reverse=True)
 
 
-def search(symbol: str, query: str, start: date | None = None, end: date | None = None,
-           *, keyword_only: bool = True, limit: int = 5) -> list[dict]:
-    text = query.strip().replace(catalog()[symbol], "").replace(symbol[:6], "")
+def search(symbol: str | None, query: str, start: date | None = None, end: date | None = None,
+           *, year: int | None = None, keyword_only: bool = True, limit: int = 5) -> list[dict]:
+    text = query.strip()
+    if symbol is not None:
+        text = text.replace(catalog()[symbol], "").replace(symbol[:6], "")
     year_pattern = r"(?<!\d)(20\d{2})(?!\d)(?:年年度报告|年度报告|年报|年度|年)?"
     requested_years = set(re.findall(year_pattern, text))
     text = re.sub(year_pattern, " ", text).strip()
-    years = tuple(report["year"] for report in _archive(symbol)["reports"]
-                  if (not requested_years or str(report["year"]) in requested_years)
-                  and (start is None or report["published"] >= start.isoformat())
-                  and (end is None or report["published"] <= end.isoformat()))
     terms = _terms(text)
-    if not terms or not years:
+    if not terms:
         return []
-    passages = [p for year in years for p in _report_index(symbol, year)]
+    passages = []
+    for ticker in ([symbol] if symbol is not None else catalog()):
+        for report in _archive(ticker)["reports"]:
+            fiscal_year = report["year"]
+            if (year is not None and year != fiscal_year) or (requested_years and str(fiscal_year) not in requested_years):
+                continue
+            if (start and report["published"] < start.isoformat()) or (end and report["published"] > end.isoformat()):
+                continue
+            passages.extend(_report_index(ticker, fiscal_year))
     if not passages:
         return []
     if len(terms) == 1 and "\u3400" <= terms <= "\u9fff":
@@ -196,7 +209,7 @@ def search(symbol: str, query: str, start: date | None = None, end: date | None 
     seen = set()
     for index in ranked:
         hit = passages[index].hit
-        key = hit["year"], hit["page"]
+        key = hit["url"]
         if key in seen:
             continue
         seen.add(key)

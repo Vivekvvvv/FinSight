@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/annual-reports", tags=["Annual reports"])
 
 @router.get("")
 def list_companies():
-    return [{"symbol": symbol, "name": name} for symbol, name in library.catalog().items()]
+    return library.catalog_entries()
 
 
 def _symbol(value: str) -> str:
@@ -30,6 +30,14 @@ def compare_revenue(
     if len(set(symbols)) != len(symbols):
         raise HTTPException(422, "请选择不同的股票")
     return library.compare_revenue(symbols)
+
+
+@router.get("/search")
+def search_report_library(
+    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)],
+    symbol: str | None = None, year: int | None = None,
+):
+    return {"items": library.search(_symbol(symbol) if symbol is not None else None, q, year=year)}
 
 
 @router.get("/{ticker}")
