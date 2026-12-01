@@ -179,7 +179,8 @@ def _rank(passages: list[_Passage], terms: str, keyword_only: bool) -> list[int]
 
 
 def search(symbol: str | None, query: str, start: date | None = None, end: date | None = None,
-           *, year: int | None = None, keyword_only: bool = True, limit: int = 5) -> list[dict]:
+           *, year: int | None = None, keyword_only: bool = True, limit: int = 5,
+           offset: int = 0) -> list[dict]:
     text = query.strip()
     if symbol is not None:
         text = text.replace(catalog()[symbol], "").replace(symbol[:6], "")
@@ -213,6 +214,8 @@ def search(symbol: str | None, query: str, start: date | None = None, end: date 
         if key in seen:
             continue
         seen.add(key)
+        if len(seen) <= offset:
+            continue
         results.append(hit)
         if len(results) == limit:
             break

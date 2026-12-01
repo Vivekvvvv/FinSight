@@ -143,3 +143,28 @@ def test_library_search_company_alias_and_conflicting_year():
     assert client.get(endpoint, params={**params, "symbol": "AAPL"}).status_code == 404
     assert client.get(endpoint, params={**params, "q": " "}).status_code == 422
     assert client.get(endpoint, params={**params, "year": "无效"}).status_code == 422
+
+
+def test_library_search_next_page_recovers_two_research_summary_pages():
+    endpoint = f"{BASE}/search"
+    params = {"q": "研发投入", "year": 2025}
+    first = client.get(endpoint, params={**params, "page": 1}).json()
+    second = client.get(endpoint, params={**params, "page": 2}).json()
+    assert first["page"] == 1 and first["has_next"]
+    assert second["page"] == 2 and second["has_next"]
+    assert first["items"] == client.get(endpoint, params=params).json()["items"]
+    assert len({hit["url"] for hit in first["items"] + second["items"]}) == 10
+    assert [(hit["symbol"], hit["page"]) for hit in second["items"][:2]] == [
+        ("600519.SS", 12), ("600887.SS", 25),
+    ]
+
+
+def test_library_search_pagination_bounds():
+    endpoint = f"{BASE}/search"
+    assert client.get(endpoint, params={"q": "研发投入", "page": 0}).status_code == 422
+    assert client.get(endpoint, params={"q": "unfindablezqx", "page": 1}).json() == {
+        "items": [], "page": 1, "has_next": False,
+    }
+    assert client.get(endpoint, params={"q": "研发投入", "page": 10000}).json() == {
+        "items": [], "page": 10000, "has_next": False,
+    }

@@ -1,6 +1,6 @@
 import axios, { type AxiosError } from 'axios';
 import { API_BASE_URL } from '@/config/runtime';
-import type { FilingHit, FilingOverview, ReportCatalogEntry, ReportCompany, RevenueComparison } from './annualReports';
+import type { FilingHit, FilingOverview, ReportCatalogEntry, ReportSearchPage, RevenueComparison } from './annualReports';
 import type {
   EvidenceInfo,
   MeResponse,
@@ -228,9 +228,9 @@ export const apiClient = {
     return data;
   },
 
-  async searchReportLibrary(params: { q: string; symbol?: string; year?: number }, signal: AbortSignal) {
-    const { data } = await http.get<{ items: (FilingHit & ReportCompany)[] }>('/api/annual-reports/search', { params, signal });
-    return data.items;
+  async searchReportLibrary(params: { q: string; symbol?: string; year?: number; page: number }, signal: AbortSignal) {
+    const { data } = await http.get<ReportSearchPage>('/api/annual-reports/search', { params, signal });
+    return data;
   },
 
   async getAnnualReports(symbol: string, signal?: AbortSignal): Promise<FilingOverview> {

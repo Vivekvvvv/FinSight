@@ -45,3 +45,9 @@ export interface FilingHit {
   url: string;
   text: string;
 }
+
+export interface ReportSearchPage {
+  items: (FilingHit & ReportCompany)[];
+  page: number;
+  has_next: boolean;
+}

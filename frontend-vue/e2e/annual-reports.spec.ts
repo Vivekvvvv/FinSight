@@ -36,7 +36,22 @@ test.beforeEach(async ({ page, request }) => {
         ];
         const symbol = url.searchParams.get('symbol');
         const year = url.searchParams.get('year');
-        return json({ items: hits.filter(h => (!symbol || h.symbol === symbol) && (!year || h.year === Number(year))) });
+        const requestedPage = Number(url.searchParams.get('page') || 1);
+        const filtered = hits.filter(h => (!symbol || h.symbol === symbol) && (!year || h.year === Number(year)));
+        // 宽泛查询时，前五条被其它相关页占据，示例证据出现在下一页。
+        if (url.searchParams.get('q') === '研发投入' && year === '2025' && !symbol) {
+          const firstPage = [[peer, hits[1].url, 34], ...[82, 81, 61].map(page => [
+            { symbol: '600276.SS', name: '恒瑞医药' },
+            'https://static.cninfo.com.cn/finalpage/2026-03-26/1225032585.PDF', page,
+          ] as const), [{ symbol: '600600.SS', name: '青岛啤酒' },
+            'https://static.cninfo.com.cn/finalpage/2026-03-27/1225036286.PDF', 14]] as const;
+          const items = firstPage.map(([stock, source, page]) => ({
+            ...stock, year: 2025, page, published: new URL(source).pathname.split('/')[2],
+            url: source.split('#')[0] + '#page=' + page, text: '研发投入',
+          }));
+          return json({ items: requestedPage === 1 ? items : [hits[0]], page: requestedPage, has_next: requestedPage === 1 });
+        }
+        return json({ items: filtered, page: requestedPage, has_next: false });
       }
       if (path.endsWith('/compare')) {
         const revenue = { current: '28873380466.76', prior: '26904508894.01', restated: true, page: 8, growth_pct: 7.32 };
@@ -119,4 +134,34 @@ test('从跨公司研发证据页筛选公司并加入营收对比', async ({ pa
   const comparison = page.getByRole('region', { name: '年度营业收入对比' });
   await expect(comparison.getByRole('combobox')).toHaveValue('2024');
   await expect(comparison.getByRole('row', { name: /海天味业/ }).getByRole('cell', { name: '-6.18', exact: true })).toBeVisible();
+});
+
+test('跨公司检索可翻到前五条之外的证据，修改查询返回第一页', async ({ page }) => {
+  await page.goto('/stocks', { waitUntil: 'domcontentloaded' });
+  const search = page.getByRole('region', { name: '跨公司年报检索' });
+  const keyword = search.getByRole('textbox', { name: '年报关键词' });
+  const submit = search.getByRole('button', { name: '检索年报' });
+  const previous = search.getByRole('button', { name: '上一页' });
+  const next = search.getByRole('button', { name: '下一页' });
+  const pageLabel = search.getByRole('status');
+  const evidence = search.getByRole('link', { name: '贵州茅台 · 2025 年报 · PDF 第 12 页' });
+  await keyword.fill('研发投入');
+  await search.getByRole('combobox', { name: '会计年度' }).selectOption('2025');
+  await submit.click();
+  await expect(previous).toBeDisabled();
+  await expect(evidence).toHaveCount(0);
+  await next.click();
+  await expect(pageLabel).toHaveText(/第 2 页/);
+  await expect(pageLabel).toBeFocused();
+  await expect(evidence).toHaveAttribute('href', /1225114741\.PDF#page=12$/);
+  await previous.click();
+  await expect(pageLabel).toHaveText(/第 1 页/);
+  await expect(evidence).toHaveCount(0);
+  await next.click();
+  await expect(evidence).toBeVisible();
+  await keyword.fill('研发投入合计');
+  await expect(evidence).toHaveCount(0);
+  await submit.click();
+  await expect(pageLabel).toHaveText(/第 1 页/);
+  await expect(evidence).toBeVisible();
 });

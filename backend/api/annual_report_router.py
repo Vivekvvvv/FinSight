@@ -7,6 +7,7 @@ from pydantic import StringConstraints
 from backend.services import annual_report_library as library
 
 router = APIRouter(prefix="/api/annual-reports", tags=["Annual reports"])
+_SEARCH_PAGE_SIZE = 5
 
 
 @router.get("")
@@ -36,8 +37,14 @@ def compare_revenue(
 def search_report_library(
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)],
     symbol: str | None = None, year: int | None = None,
+    page: Annotated[int | None, Query(ge=1)] = None,
 ):
-    return {"items": library.search(_symbol(symbol) if symbol is not None else None, q, year=year)}
+    ticker = _symbol(symbol) if symbol is not None else None
+    if page is None:
+        return {"items": library.search(ticker, q, year=year)}
+    hits = library.search(ticker, q, year=year, limit=_SEARCH_PAGE_SIZE + 1,
+                          offset=(page - 1) * _SEARCH_PAGE_SIZE)
+    return {"items": hits[:_SEARCH_PAGE_SIZE], "page": page, "has_next": len(hits) > _SEARCH_PAGE_SIZE}
 
 
 @router.get("/{ticker}")

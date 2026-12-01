@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { apiClient } from '@/api/client';
-import type { FilingHit, ReportCatalogEntry, ReportCompany } from '@/api/annualReports';
+import type { ReportCatalogEntry, ReportCompany, ReportSearchPage } from '@/api/annualReports';
 import StatusBanner from '@/components/StatusBanner.vue';
 import LoadingState from '@/components/LoadingState.vue';
 import { toFriendlyError } from '@/utils/error';
@@ -12,9 +12,11 @@ const query = ref('');
 const symbol = ref('');
 const year = ref<number | ''>('');
 const years = computed(() => [...new Set(props.companies.flatMap(c => c.years ?? []))].sort((a, b) => b - a));
-const results = ref<(FilingHit & ReportCompany)[] | null>(null);
+const results = ref<ReportSearchPage | null>(null);
+const pageLabel = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const error = ref('');
+let requestedPage = 1;
 let request: AbortController | undefined;
 
 watch([query, symbol, year], () => {
@@ -22,21 +24,31 @@ watch([query, symbol, year], () => {
   loading.value = false;
   error.value = '';
   results.value = null;
+  requestedPage = 1;
 });
 onUnmounted(() => request?.abort());
 
-async function search() {
+async function search(page = 1) {
   const q = query.value.trim();
   if (!q) return;
   request?.abort();
   const current = new AbortController();
   request = current;
+  requestedPage = page;
   loading.value = true;
   error.value = '';
-  results.value = null;
+  const changingPage = results.value != null && results.value.page !== page;
+  if (!changingPage) results.value = null;
   try {
-    const hits = await apiClient.searchReportLibrary({ q, symbol: symbol.value || undefined, year: year.value || undefined }, current.signal);
-    if (!current.signal.aborted) results.value = hits;
+    const response = await apiClient.searchReportLibrary({
+      q, symbol: symbol.value || undefined, year: year.value || undefined, page,
+    }, current.signal);
+    if (current.signal.aborted) return;
+    results.value = response;
+    if (changingPage) {
+      await nextTick();
+      if (!current.signal.aborted) pageLabel.value?.focus();
+    }
   } catch (err) {
     if (!current.signal.aborted) error.value = toFriendlyError(err, '年报检索失败，请重试');
   } finally {
@@ -51,7 +63,7 @@ async function search() {
     aria-label="跨公司年报检索"
   >
     <h3>跨公司年报检索</h3>
-    <form @submit.prevent="search">
+    <form @submit.prevent="search()">
       <label>年报关键词<input
         v-model="query"
         required
@@ -82,52 +94,85 @@ async function search() {
       </button>
     </form>
     <LoadingState
-      v-if="loading"
+      v-if="loading && !results"
       label="正在检索年报…"
       compact
     />
     <StatusBanner
-      v-else-if="error"
+      v-if="error"
       :message="error"
       variant="error"
       action-label="重试"
-      @action="search"
+      @action="search(requestedPage)"
     />
     <p
-      v-else-if="results?.length === 0"
+      v-if="results?.items.length === 0"
       role="status"
     >
       所选公司和年度内没有匹配的原文。
     </p>
-    <ol
-      v-else-if="results?.length"
-      aria-label="年报证据页"
+    <div
+      v-if="results?.items.length"
+      :aria-busy="loading"
     >
-      <li
-        v-for="hit in results"
-        :key="hit.url"
+      <p
+        ref="pageLabel"
+        class="page-label"
+        role="status"
+        tabindex="-1"
       >
-        <div class="hit-heading">
-          <a
-            :href="hit.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >{{ hit.name }} · {{ hit.year }} 年报 · PDF 第 {{ hit.page }} 页</a>
-          <small>披露于 {{ hit.published }}</small>
-          <button
-            type="button"
-            :aria-label="`将${hit.name}加入营收对比`"
-            :disabled="selected.includes(hit.symbol) || selected.length >= 4"
-            @click="emit('compare', { symbol: hit.symbol, name: hit.name }, hit.year)"
-          >
-            {{ selected.includes(hit.symbol) ? '已加入' : '加入营收对比' }}
-          </button>
-        </div>
-        <p class="excerpt">
-          {{ hit.text }}
-        </p>
-      </li>
-    </ol>
+        第 {{ results.page }} 页 · {{ results.items.length }} 条证据
+      </p>
+      <ol
+        :start="(results.page - 1) * 5 + 1"
+        aria-label="年报证据页"
+      >
+        <li
+          v-for="hit in results.items"
+          :key="hit.url"
+        >
+          <div class="hit-heading">
+            <a
+              :href="hit.url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >{{ hit.name }} · {{ hit.year }} 年报 · PDF 第 {{ hit.page }} 页</a>
+            <small>披露于 {{ hit.published }}</small>
+            <button
+              type="button"
+              :aria-label="`将${hit.name}加入营收对比`"
+              :disabled="selected.includes(hit.symbol) || selected.length >= 4"
+              @click="emit('compare', { symbol: hit.symbol, name: hit.name }, hit.year)"
+            >
+              {{ selected.includes(hit.symbol) ? '已加入' : '加入营收对比' }}
+            </button>
+          </div>
+          <p class="excerpt">
+            {{ hit.text }}
+          </p>
+        </li>
+      </ol>
+      <nav
+        v-if="results.page > 1 || results.has_next"
+        class="pager"
+        aria-label="年报检索结果分页"
+      >
+        <button
+          type="button"
+          :disabled="loading || results.page === 1"
+          @click="search(results.page - 1)"
+        >
+          上一页
+        </button>
+        <button
+          type="button"
+          :disabled="loading || !results.has_next"
+          @click="search(results.page + 1)"
+        >
+          下一页
+        </button>
+      </nav>
+    </div>
   </section>
 </template>
 
@@ -146,4 +191,6 @@ li { border-top: 1px solid var(--fin-border); padding: 10px 0; }
 a { color: var(--fin-primary); }
 small { color: var(--fin-muted); }
 .excerpt { margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; max-height: 8em; overflow: auto; }
+.page-label { color: var(--fin-text-2); font-size: 13px; scroll-margin-top: 112px; }
+.pager { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 </style>
